@@ -931,3 +931,70 @@
   .streakIcon { width: 30px; height: 30px; font-size: 17px; }
   .streakCard strong { font-size: 14px; }
 }
+
+.budgetDetails {
+  grid-column: 1 / -1;
+  border-top: 1px solid rgba(255,255,255,.15);
+}
+.budgetToggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 28px;
+  font-size: 13px;
+  font-weight: 750;
+  color: #e4edf5;
+  cursor: pointer;
+  list-style: none;
+}
+.budgetToggle::-webkit-details-marker { display: none; }
+.budgetToggle:hover { background: rgba(255,255,255,.055); }
+.budgetToggle:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+.budgetChevron {
+  width: 9px;
+  height: 9px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(45deg);
+  margin-right: 4px;
+}
+.budgetDetails[open] .budgetChevron { transform: rotate(225deg); }
+.budgetLedger {
+  max-width: 760px;
+  margin: 0;
+  padding: 0 28px 8px;
+  font-size: 14px;
+}
+.budgetLedger > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 0;
+}
+.budgetLedger dt { color: #d3e0eb; }
+.budgetLedger dd { margin: 0; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 650; }
+.budgetLedger .budgetSubtotal { border-top: 1px solid rgba(255,255,255,.12); }
+.budgetLedger .budgetSubtotal dt { font-weight: 750; color: white; }
+.budgetLedger .budgetResult {
+  border-top: 1px solid rgba(255,255,255,.2);
+  margin-top: 5px;
+  font-size: 17px;
+  font-weight: 800;
+}
+.budgetLedger .budgetResult dt { color: white; }
+.budgetNote {
+  margin: 0;
+  padding: 0 28px 20px;
+  color: #b6c8d8;
+  font-size: 12px;
+  line-height: 1.5;
+}
+:global(html[data-experience-mode="zero"]) .budgetLedger dt,
+:global(html[data-experience-mode="zero"]) .budgetNote { color: #dedede; }
+@media (max-width: 760px) {
+  .budgetToggle { padding: 14px 18px; }
+  .budgetLedger { padding: 0 18px 8px; }
+  .budgetNote { padding: 0 18px 16px; }
+}

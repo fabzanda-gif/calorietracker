@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { HomeAiTile } from "./HomeAiTile";
+import { BudgetBreakdown } from "./BudgetBreakdown";
 import { useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/components/auth/AuthProvider";
@@ -688,6 +689,7 @@ export function HomeLite() {
                     </strong>
                   </div>
                 </div>
+                {summary.budget && <BudgetBreakdown summary={summary} locale={locale} localeTag={copy.localeTag} />}
               </section>
 
               <HomeAiTile onSaved={refreshAfterAI} summary={summary} />

@@ -29,7 +29,7 @@ function summary(withMeal: boolean): HomeSummaryResponse {
     latest_weight: null,
     meals: withMeal ? [{ id: "meal-1", meal_type: "Colazione", name: "Yogurt di prova", calories: 300 }] : [],
     activities: [], planned_today: [], planned_tomorrow: [],
-    meta: { history_days_used: 0, ai_calls: 0, average_activity_kcal_7d: 0 },
+    meta: { history_days_used: 7, ai_calls: 0, average_activity_kcal_7d: 450 },
   };
 }
 
@@ -856,5 +856,34 @@ test("Insights separates sparse meal logs, single weigh-in and recorded activiti
   await expect(page.getByText("2 giorni con attività", { exact: true })).toBeVisible();
   await expect(page.getByText("sessioni registrate nel periodo", { exact: true })).toBeVisible();
   await expect(page.getByText(/^1[.\u00a0\u202f]?058 kcal$/).first()).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
+test("Home budget disclosure reconciles the server budget without a new request", async ({ page }) => {
+  const errors = await mockServices(page);
+  await signIn(page);
+  const toggle = page.getByText("Come si calcola il budget", { exact: true });
+  const result = page.getByText("Calorie rimaste", { exact: true });
+  await expect(toggle).toBeVisible();
+  await expect(result).toBeHidden();
+  const budgetRequests: string[] = [];
+  page.on("request", (request) => {
+    if (/\/home-summary\/|\/budget(?:\?|$)/.test(request.url())) budgetRequests.push(request.url());
+  });
+  await toggle.click();
+  const ledger = page.locator("dl").filter({ hasText: "Metabolismo basale" });
+  await expect(ledger.getByText("Metabolismo basale (stima)", { exact: true })).toBeVisible();
+  await expect(ledger.getByText("Attività media degli ultimi 7 giorni (stima)", { exact: true })).toBeVisible();
+  await expect(ledger.getByText("+450 kcal", { exact: true })).toBeVisible();
+  await expect(ledger.getByText("+150 kcal", { exact: true })).toBeVisible();
+  await expect(ledger.getByText("Mantenimento stimato", { exact: true })).toBeVisible();
+  await expect(ledger.getByText(/^-200 kcal$/)).toBeVisible();
+  await expect(ledger.getByText(/^-300 kcal$/)).toBeVisible();
+  await expect(ledger.getByText(/^1[.\u00a0\u202f]?700 kcal$/)).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(result).toBeVisible();
+  await toggle.click();
+  await expect(result).toBeHidden();
+  expect(budgetRequests).toEqual([]);
   expect(errors).toEqual([]);
 });

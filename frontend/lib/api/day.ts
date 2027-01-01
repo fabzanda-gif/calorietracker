@@ -54,6 +54,8 @@ export type HomeSummaryResponse = {
     consumed_kcal: number;
     available_kcal: number;
     maintenance_kcal: number;
+    base_daily_budget_kcal?: number;
+    budget_adapted?: boolean;
     protein_consumed_g: number;
     protein_target_g: number | null;
     protein_remaining_g: number | null;
