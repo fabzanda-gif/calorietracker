@@ -44,6 +44,19 @@ async function mockServices(page: Page, options: { failActivityOnce?: boolean; p
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/rest/v1/strength_load_profiles**", (route) => route.fulfill({ json: [] }));
+  await page.route("**/rest/v1/meals?**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("user_id")).toBe(`eq.${user.id}`);
+    expect(params.get("select")).toBe("date");
+    const today = params.getAll("date").find((value) => value.startsWith("lte."))!.slice(4);
+    const previous = (days: number) => {
+      const date = new Date(`${today}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - days);
+      return date.toISOString().slice(0, 10);
+    };
+    const dates = [...(withMeal || aiMealLogged ? [today, today] : []), previous(1), previous(3)];
+    await route.fulfill({ json: dates.map((date) => ({ date })) });
+  });
   await page.route("**/auth/v1/**", async (route) => {
     if (route.request().url().includes("/logout")) {
       await route.fulfill({ status: 204 });
@@ -176,6 +189,17 @@ test("session renewal keeps the Home mounted and avoids repeated onboarding call
   expect(calls.filter((path) => path === "/onboarding/status")).toHaveLength(1);
   expect(calls.filter((path) => path === "/profile")).toHaveLength(1);
   expect(calls.filter((path) => path === "/auth-events/login")).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+
+test("Home meal streak counts dates once and survives deleting today's last meal", async ({ page }) => {
+  const errors = await mockServices(page);
+  await signIn(page);
+  const streak = page.getByRole("status", { name: "Streak pasti" });
+  await expect(streak).toContainText("2 giorni di fila");
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Elimina", exact: true }).click();
+  await expect(streak).toContainText("1 giorno di fila");
   expect(errors).toEqual([]);
 });
 
