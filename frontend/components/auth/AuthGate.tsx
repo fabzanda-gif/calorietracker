@@ -1,21 +1,11 @@
 "use client";
 
-import {
-  useEffect,
-  useMemo,
-  useState,
-  type ReactNode,
-} from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import type { User } from "@supabase/supabase-js";
 import { usePathname } from "next/navigation";
 
-import {
-  getProfile,
-  type ProfileResponse,
-} from "@/lib/api/profile";
-import {
-  getOnboardingStatus,
-  type OnboardingStatus,
-} from "@/lib/api/onboarding";
+import { getProfile, type ProfileResponse } from "@/lib/api/profile";
+import { getOnboardingStatus, type OnboardingStatus } from "@/lib/api/onboarding";
 import { WelcomeJourney } from "@/components/onboarding/WelcomeJourney";
 import { useI18n } from "@/components/i18n/I18nProvider";
 
@@ -23,154 +13,90 @@ import { useAuth } from "./AuthProvider";
 import { LoginCard } from "./LoginCard";
 import styles from "./AuthGate.module.css";
 
+type OnboardingDecision = {
+  profile: ProfileResponse | null;
+  status: OnboardingStatus | null;
+  required: boolean;
+};
 
-export function AuthGate({
+function SessionLoading() {
+  const { t } = useI18n();
+  return (
+    <main className={styles.centered}>
+      <p className={styles.brand}>SANOSYNC</p>
+      <p className={styles.muted}>{t("loadingSession")}</p>
+    </main>
+  );
+}
+
+function AuthenticatedGate({
   children,
+  user,
+  accessToken,
 }: {
   children: ReactNode;
+  user: User;
+  accessToken: string;
 }) {
-  const { loading, user, accessToken } = useAuth();
-  const { t } = useI18n();
-  const pathname = usePathname();
-
-  const [
-    onboardingCheckLoading,
-    setOnboardingCheckLoading,
-  ] = useState(false);
-  const [
-    needsOnboarding,
-    setNeedsOnboarding,
-  ] = useState(false);
-  const [profile, setProfile] =
-    useState<ProfileResponse | null>(null);
-  const [
-    onboardingStatus,
-    setOnboardingStatus,
-  ] = useState<OnboardingStatus | null>(null);
-
-  const legalPage =
-    pathname === "/privacy" || pathname === "/terms";
+  const [decision, setDecision] = useState<OnboardingDecision | null>(null);
 
   useEffect(() => {
-    if (
-      loading ||
-      !user ||
-      !accessToken ||
-      legalPage
-    ) {
-      setOnboardingCheckLoading(false);
-      setNeedsOnboarding(false);
-      setProfile(null);
-      setOnboardingStatus(null);
-      return;
-    }
+    // The gate is keyed by user ID, not by the token or User object.
+    // Once checked, keep the mounted app stable during session renewal.
+    if (decision !== null) return;
 
-    const token = accessToken;
     let active = true;
+    void Promise.all([
+      getProfile(accessToken),
+      getOnboardingStatus(accessToken),
+    ])
+      .then(([profile, status]) => {
+        if (!active) return;
+        const isDemo = profile.read_only === true || profile.demo_mode === true;
+        setDecision({ profile, status, required: !isDemo && !status.completed });
+      })
+      .catch((error) => {
+        if (!active) return;
+        // Preserve the existing fail-open behavior on temporary API errors.
+        console.error("Unable to check onboarding status", error);
+        setDecision({ profile: null, status: null, required: false });
+      });
 
-    async function checkOnboarding() {
-      setOnboardingCheckLoading(true);
-
-      try {
-        const [
-          profileResponse,
-          statusResponse,
-        ] = await Promise.all([
-          getProfile(token),
-          getOnboardingStatus(token),
-        ]);
-
-        if (!active) {
-          return;
-        }
-
-        setProfile(profileResponse);
-        setOnboardingStatus(statusResponse);
-
-        const isDemo =
-          profileResponse.read_only === true ||
-          profileResponse.demo_mode === true;
-
-        setNeedsOnboarding(
-          !isDemo && !statusResponse.completed,
-        );
-      } catch (error) {
-        // Never lock an existing user out because the onboarding
-        // eligibility check is temporarily unavailable.
-        console.error(
-          "Unable to check onboarding status",
-          error,
-        );
-
-        if (active) {
-          setNeedsOnboarding(false);
-          setOnboardingStatus(null);
-        }
-      } finally {
-        if (active) {
-          setOnboardingCheckLoading(false);
-        }
-      }
-    }
-
-    void checkOnboarding();
-
-    return () => {
-      active = false;
-    };
-  }, [
-    accessToken,
-    legalPage,
-    loading,
-    user,
-  ]);
+    return () => { active = false; };
+  }, [accessToken, decision]);
 
   const initialName = useMemo(() => {
-    const metadata =
-      profile?.metadata ??
-      user?.user_metadata ??
-      {};
+    const metadata = decision?.profile?.metadata ?? user.user_metadata ?? {};
+    const value = metadata.name ?? metadata.first_name ?? metadata.full_name;
+    return typeof value === "string" ? value.trim().split(/\s+/)[0] ?? "" : "";
+  }, [decision, user]);
 
-    const value =
-      metadata.name ??
-      metadata.first_name ??
-      metadata.full_name;
+  if (decision === null) return <SessionLoading />;
 
-    return typeof value === "string"
-      ? value.trim().split(/\s+/)[0] ?? ""
-      : "";
-  }, [profile, user]);
-
-  if (legalPage) {
-    return children;
-  }
-
-  if (loading || onboardingCheckLoading) {
-    return (
-      <main className={styles.centered}>
-        <p className={styles.brand}>
-          SANOSYNC
-        </p>
-        <p className={styles.muted}>
-          {t("loadingSession")}
-        </p>
-      </main>
-    );
-  }
-
-  if (!user || !accessToken) {
-    return <LoginCard />;
-  }
-
-  if (needsOnboarding) {
+  if (decision.required) {
     return (
       <WelcomeJourney
         accessToken={accessToken}
         initialName={initialName}
-        initialStatus={onboardingStatus}
+        initialStatus={decision.status}
       />
     );
   }
 
   return children;
+}
+
+export function AuthGate({ children }: { children: ReactNode }) {
+  const { loading, user, accessToken } = useAuth();
+  const pathname = usePathname();
+
+  if (pathname === "/privacy" || pathname === "/terms") return children;
+  if (loading) return <SessionLoading />;
+  if (!user || !accessToken) return <LoginCard />;
+
+  return (
+    <AuthenticatedGate key={user.id} user={user} accessToken={accessToken}>
+      {children}
+    </AuthenticatedGate>
+  );
 }

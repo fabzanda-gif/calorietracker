@@ -48,6 +48,7 @@ export function AuthProvider({
 
   useEffect(() => {
     let active = true;
+    let lastUserId: string | null = null;
 
     void supabase.auth
       .getSession()
@@ -75,13 +76,13 @@ export function AuthProvider({
           return;
         }
 
+        const nextUserId = nextSession?.user.id ?? null;
+        const isNewSignIn = event === "SIGNED_IN" && nextUserId !== lastUserId;
+        lastUserId = nextUserId;
         setSession(nextSession);
         setLoading(false);
 
-        if (
-          event === "SIGNED_IN" &&
-          nextSession?.access_token
-        ) {
+        if (isNewSignIn && nextSession?.access_token) {
           void notifyLogin(
             nextSession.access_token,
           ).catch((error) => {

@@ -328,7 +328,8 @@ export function HomeLite() {
     if (!accessToken) return;
 
     let active = true;
-    setLoading(true);
+    // Keep the last summary and all Home controls visible on token renewal.
+    // Only the first request displays the initial loading state.
     setError(null);
 
     void getHomeSummary(today, accessToken)

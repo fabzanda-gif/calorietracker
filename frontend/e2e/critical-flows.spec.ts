@@ -14,6 +14,8 @@ const accessToken = [
   { sub: user.id, exp: 4102444800, role: "authenticated", aud: "authenticated" },
 ].map((value) => Buffer.from(JSON.stringify(value)).toString("base64url")).join(".") + ".test-signature";
 
+const renewedAccessToken = accessToken.replace(".test-signature", ".renewed-signature");
+
 function summary(withMeal: boolean): HomeSummaryResponse {
   return {
     date: "2026-11-08", context: null,
@@ -53,7 +55,7 @@ async function mockServices(page: Page, options: { failActivityOnce?: boolean; p
     } : user });
   });
   await page.route("http://localhost:8000/**", async (route) => {
-    expect(route.request().headers().authorization).toBe(`Bearer ${accessToken}`);
+    expect([`Bearer ${accessToken}`, `Bearer ${renewedAccessToken}`]).toContain(route.request().headers().authorization);
     const path = new URL(route.request().url()).pathname;
     let json: unknown;
     if (path === "/profile") json = { id: user.id, metadata: user.user_metadata };
@@ -138,6 +140,42 @@ test("signed-in users can navigate the current primary areas", async ({ page }) 
     await expect(page).toHaveURL(new RegExp(path === "/" ? "/$" : `${path}$`));
     await expect(page.locator("main h1")).toBeVisible();
   }
+  expect(errors).toEqual([]);
+});
+
+
+test("session renewal keeps the Home mounted and avoids repeated onboarding calls", async ({ page }) => {
+  const errors = await mockServices(page);
+  const calls: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith("http://localhost:8000/"))
+      calls.push(new URL(request.url()).pathname);
+  });
+  await signIn(page);
+  const input = page.getByLabel("Pasti, attività o peso", { exact: true });
+  await input.fill("Bozza da conservare durante il rinnovo");
+
+  // Supabase broadcasts auth changes across tabs using its storage key.
+  // A new User object and a rotated token must not remount the app.
+  const refresh = page.waitForRequest((request) =>
+    new URL(request.url()).pathname.startsWith("/home-summary/") &&
+    request.headers().authorization === `Bearer ${renewedAccessToken}`,
+  );
+  await page.evaluate((token) => {
+    const key = Object.keys(localStorage).find((name) => name.startsWith("sb-") && name.endsWith("-auth-token"));
+    if (!key) throw new Error("Missing Supabase session");
+    const session = JSON.parse(localStorage.getItem(key)!);
+    const channel = new BroadcastChannel(key);
+    channel.postMessage({ event: "SIGNED_IN", session });
+    channel.postMessage({ event: "TOKEN_REFRESHED", session: { ...session, access_token: token } });
+    channel.close();
+  }, renewedAccessToken);
+  await refresh;
+  await expect(input).toHaveValue("Bozza da conservare durante il rinnovo");
+  await expect(page.getByText("Yogurt di prova", { exact: true })).toBeVisible();
+  expect(calls.filter((path) => path === "/onboarding/status")).toHaveLength(1);
+  expect(calls.filter((path) => path === "/profile")).toHaveLength(1);
+  expect(calls.filter((path) => path === "/auth-events/login")).toHaveLength(1);
   expect(errors).toEqual([]);
 });
 
