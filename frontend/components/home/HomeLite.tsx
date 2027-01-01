@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { HomeAiTile } from "./HomeAiTile";
 import { BudgetBreakdown } from "./BudgetBreakdown";
+import { ActivityDaySelector } from "./ActivityDaySelector";
 import { useEffect, useMemo, useState } from "react";
 
 import { useAuth } from "@/components/auth/AuthProvider";
@@ -10,6 +11,8 @@ import { AppNav } from "@/components/navigation/AppNav";
 import { useI18n, type AppLocale } from "@/components/i18n/I18nProvider";
 import {
   getHomeSummary,
+  updateDailyLog,
+  type DailyActivityPlan,
   type HomeSummaryResponse,
 } from "@/lib/api/day";
 import { deleteMeal } from "@/lib/api/meals";
@@ -433,6 +436,14 @@ export function HomeLite() {
     }
   }
 
+  async function saveActivityPlan(plan: DailyActivityPlan) {
+    if (!accessToken) throw new Error("Session unavailable");
+    await updateDailyLog(accessToken, today, { activity_plan: plan });
+    const refreshed = await getHomeSummary(today, accessToken);
+    setSummary(refreshed);
+    if (refreshed.activity_plan !== plan) throw new Error("Activity plan not confirmed");
+  }
+
   async function refreshAfterAI() {
     if (!accessToken) return;
     try {
@@ -689,6 +700,9 @@ export function HomeLite() {
                     </strong>
                   </div>
                 </div>
+                {summary.activity_plan !== undefined && <ActivityDaySelector
+                  value={summary.activity_plan} locked={summary.activity_plan_locked} locale={locale}
+                  onSave={saveActivityPlan} />}
                 {summary.budget && <BudgetBreakdown summary={summary} locale={locale} localeTag={copy.localeTag} />}
               </section>
 

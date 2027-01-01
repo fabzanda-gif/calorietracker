@@ -9,6 +9,7 @@ from backend.repositories.daily_logs import DailyLogsRepository
 from backend.repositories.meals import MealsRepository
 from backend.repositories.planned_activities import PlannedActivitiesRepository
 from backend.services.budget import BudgetInput, BudgetService
+from backend.services.daily_activity_energy import DAILY_ALLOWANCES, explicit_daily_plan, manual_daily_energy
 from backend.services.activity_suggestion import learn_activity_suggestion
 from backend.services.day_metrics import DayMetricsService
 from backend.services.day_history import DayHistoryService
@@ -336,32 +337,35 @@ class DayBudgetService:
             metrics.get("actual_activity_kcal") or 0.0
         )
 
-        expected_activity_kcal = (
-            average_activity_kcal
-            + activity_buffer_kcal
-        )
-
-        if actual_activity_kcal > 0:
-            activity_kcal_for_budget = (
-                actual_activity_kcal
-                + planned_energy["estimated_kcal"]
-            )
-            activity_budget_source = (
-                "actual_plus_remaining_planned"
-            )
-        else:
-            activity_kcal_for_budget = (
-                expected_activity_kcal
-                + planned_energy["estimated_kcal"]
-            )
-            activity_budget_source = (
-                "expected_plus_planned"
-            )
-
         today_row = self.daily_logs_repo.get_for_date_compatible(
             user_id=user_id,
             log_date=day_date,
         ) or {}
+        special_period = self._special_period(user_id=user_id, day_date=day_date)
+        selected_plan = explicit_daily_plan(today_row.get("activity_plan"))
+        if special_period and special_period.get("training_policy") == "suspend":
+            selected_plan = None
+
+        if selected_plan is not None:
+            manual = manual_daily_energy(
+                level=selected_plan,
+                actual_kcal=actual_activity_kcal,
+                actual_activities=today_activities,
+                planned_energy=planned_energy,
+            )
+            activity_buffer_kcal = DAILY_ALLOWANCES[selected_plan]
+            expected_activity_kcal = activity_buffer_kcal
+            activity_kcal_for_budget = manual["activity_kcal"]
+            activity_budget_source = "selected_day_plus_planned"
+        else:
+            expected_activity_kcal = average_activity_kcal + activity_buffer_kcal
+            if actual_activity_kcal > 0:
+                activity_kcal_for_budget = actual_activity_kcal + planned_energy["estimated_kcal"]
+                activity_budget_source = "actual_plus_remaining_planned"
+            else:
+                activity_kcal_for_budget = expected_activity_kcal + planned_energy["estimated_kcal"]
+                activity_budget_source = "expected_plus_planned"
+
         schedule = metadata.get("weekly_schedule")
         day_names = (
             "monday", "tuesday", "wednesday", "thursday",

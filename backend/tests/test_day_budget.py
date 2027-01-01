@@ -519,3 +519,43 @@ def test_completed_planned_activity_is_not_counted_twice():
     assert baseline["actual_activity_kcal"] == 1000
     assert baseline["planned_activity_kcal"] == 0
     assert baseline["activity_kcal_for_budget"] == 1000
+
+
+def test_manual_day_level_does_not_reuse_previous_workouts():
+    history = [{"date": "2026-08-24", "burned_calories": 700}]
+    for level, expected in (("rest", 0), ("moderate", 150), ("active", 300)):
+        result = service(
+            history_activities=history,
+            daily_log={"activity_plan": level},
+        ).build(
+            user_id="u1", day_date=DAY, metadata=BASE_META, current_weight=80,
+        )
+        assert result["energy_baseline"]["activity_kcal_for_budget"] == expected
+        assert result["energy_baseline"]["activity_budget_source"] == "selected_day_plus_planned"
+
+
+def test_manual_day_level_keeps_sport_but_does_not_duplicate_commute():
+    result = service(
+        activities=[
+            {"activity_type": "Bicicletta", "burned_calories": 60},
+            {"activity_type": "Camminata", "burned_calories": 110},
+        ],
+        planned_activities=[
+            {"id": 5, "activity_type": "Padel", "duration_minutes": 90, "status": "planned"},
+        ],
+        daily_log={"activity_plan": "moderate"},
+    ).build(
+        user_id="u1", day_date=DAY, metadata=BASE_META, current_weight=80,
+    )
+    assert result["energy_baseline"]["activity_kcal_for_budget"] == 920
+
+
+def test_manual_day_level_counts_linked_completed_training_once():
+    result = service(
+        activities=[{"activity_type": "Padel", "burned_calories": 800, "planned_activity_id": 5}],
+        planned_activities=[{"id": 5, "activity_type": "Padel", "duration_minutes": 90, "status": "planned"}],
+        daily_log={"activity_plan": "moderate"},
+    ).build(
+        user_id="u1", day_date=DAY, metadata=BASE_META, current_weight=80,
+    )
+    assert result["energy_baseline"]["activity_kcal_for_budget"] == 950

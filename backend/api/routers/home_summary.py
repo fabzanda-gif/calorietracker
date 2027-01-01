@@ -21,6 +21,7 @@ from backend.repositories.meals import MealsRepository
 from backend.repositories.planned_activities import PlannedActivitiesRepository
 from backend.repositories.weight import WeightRepository
 from backend.services.budget import BudgetInput, BudgetService
+from backend.services.daily_activity_energy import explicit_daily_plan, manual_daily_energy
 from backend.services.planned_activity_energy import summarize_planned_activity_energy
 from backend.services.profile_goal import ProfileGoalService
 from backend.services.special_periods import active_special_period
@@ -243,10 +244,15 @@ def get_home_summary(
             for item in previous_activities
         ) / 7.0
 
+        completed_planned_ids = {
+            str(item['planned_activity_id']) for item in today_activities
+            if item.get('planned_activity_id') is not None
+        }
         planned_today = [
             item for item in planned
             if str(item.get("scheduled_date") or "") == str(day_date)
             and str(item.get("status") or "planned") not in {"completed", "skipped", "suspended"}
+            and str(item.get("id")) not in completed_planned_ids
         ]
         planned_energy = summarize_planned_activity_energy(
             planned_today,
@@ -264,8 +270,11 @@ def get_home_summary(
         )
 
         activity_plan = daily_log.get("activity_plan")
-        if special_period and special_period.get("training_policy") == "suspend":
+        selected_plan = explicit_daily_plan(activity_plan)
+        plan_locked = bool(special_period and special_period.get("training_policy") == "suspend")
+        if plan_locked:
             activity_plan = "rest"
+            selected_plan = None
         elif special_period and special_period.get("activity_bias") == "higher" and not activity_plan:
             activity_plan = "moderate"
 
@@ -280,12 +289,27 @@ def get_home_summary(
         )
 
         budget = None
+        activity_breakdown = None
         if profile["profile_complete_for_budget"]:
-            exercise_kcal = (
-                actual_activity_kcal
-                if actual_activity_kcal > 0
-                else average_activity_7d + _activity_buffer(activity_plan)
-            ) + float(planned_energy.get("estimated_kcal") or 0)
+            if selected_plan is not None:
+                activity_breakdown = manual_daily_energy(
+                    level=selected_plan,
+                    actual_kcal=actual_activity_kcal,
+                    actual_activities=today_activities,
+                    planned_energy=planned_energy,
+                )
+            else:
+                historical = average_activity_7d if actual_activity_kcal <= 0 else 0.0
+                buffer = _activity_buffer(activity_plan) if actual_activity_kcal <= 0 else 0.0
+                planned_kcal = float(planned_energy.get("estimated_kcal") or 0)
+                activity_breakdown = {
+                    "actual_kcal": round(max(0.0, actual_activity_kcal), 2),
+                    "historical_kcal": round(historical, 2),
+                    "daily_movement_kcal": round(buffer, 2),
+                    "planned_kcal": round(planned_kcal, 2),
+                    "activity_kcal": max(0.0, actual_activity_kcal) + historical + buffer + planned_kcal,
+                }
+            exercise_kcal = activity_breakdown["activity_kcal"]
 
             logged_types = {
                 str(item.get("meal_type") or "").strip().casefold()
@@ -331,6 +355,9 @@ def get_home_summary(
                 budget=budget,
             ),
             "budget": budget,
+            "activity_plan": selected_plan,
+            "activity_plan_locked": plan_locked,
+            "activity_breakdown": activity_breakdown,
             "profile_goal": profile,
             "latest_weight": latest_weight,
             "meals": meals,
