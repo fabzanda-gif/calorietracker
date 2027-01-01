@@ -855,6 +855,6 @@ test("Insights separates sparse meal logs, single weigh-in and recorded activiti
   await expect(page.getByText("100%", { exact: true })).toHaveCount(0);
   await expect(page.getByText("2 giorni con attività", { exact: true })).toBeVisible();
   await expect(page.getByText("sessioni registrate nel periodo", { exact: true })).toBeVisible();
-  await expect(page.getByText("1.058 kcal", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(/^1[.\u00a0\u202f]?058 kcal$/).first()).toBeVisible();
   expect(errors).toEqual([]);
 });
