@@ -883,3 +883,66 @@
     width: 100%;
   }
 }
+
+/* Food diary streak — a compact, responsive Home status. */
+.header {
+  flex-wrap: wrap;
+}
+
+.foodStreak {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  align-self: flex-end;
+  max-width: 100%;
+  padding: 10px 15px 10px 10px;
+  border: 1px solid #eadbd2;
+  border-radius: 18px;
+  background: #fffaf5;
+  color: #0d2f4f;
+}
+
+.foodStreakIcon {
+  display: grid;
+  place-items: center;
+  flex: 0 0 38px;
+  height: 38px;
+  border-radius: 13px;
+  background: #ffe8d5;
+  font-size: 22px;
+  line-height: 1;
+}
+
+.foodStreakCopy {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.foodStreakCopy small {
+  color: #705d53;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.foodStreakCopy strong {
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+}
+
+:global(html[data-experience-mode="zero"]) .foodStreak {
+  color: #171717;
+}
+
+@media (max-width: 640px) {
+  .foodStreak {
+    align-self: flex-start;
+    padding: 8px 12px 8px 8px;
+  }
+  .foodStreakIcon {
+    flex-basis: 34px;
+    height: 34px;
+  }
+}

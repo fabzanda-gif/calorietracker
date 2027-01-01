@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date as Date, timedelta
 from typing import Any
 
 from .base import BaseRepository, RepositoryError
@@ -68,6 +69,53 @@ class MealsRepository(BaseRepository):
         except Exception as exc:
             raise RepositoryError(
                 f"Unable to load latest meal: {exc}"
+            ) from exc
+
+    def consecutive_meal_days_before(
+        self,
+        user_id: str,
+        day_date: Date,
+    ) -> tuple[int, dict | None]:
+        """Count consecutive logged dates ending yesterday, plus the latest prior date.
+
+        Fetch only dates in bounded, descending pages. Skipping the oldest date
+        on each next page is safe: at least one row for that date was seen, even
+        if the page ended amid multiple meals on the same day.
+        """
+        page_size = 128
+        latest: dict | None = None
+        count = 0
+        expected = day_date - timedelta(days=1)
+        before = day_date
+        try:
+            while True:
+                rows = self._data(
+                    self.table
+                    .select("date")
+                    .eq("user_id", user_id)
+                    .lt("date", str(before))
+                    .order("date", desc=True)
+                    .limit(page_size)
+                    .execute()
+                )
+                if rows and latest is None:
+                    latest = rows[0]
+
+                for item in rows:
+                    logged_date = Date.fromisoformat(str(item["date"]))
+                    if logged_date > expected:
+                        continue  # Another meal on an already-counted date.
+                    if logged_date < expected:
+                        return count, latest  # First missing calendar day.
+                    count += 1
+                    expected -= timedelta(days=1)
+
+                if len(rows) < page_size:
+                    return count, latest
+                before = expected + timedelta(days=1)
+        except Exception as exc:
+            raise RepositoryError(
+                f"Unable to load food logging streak: {exc}"
             ) from exc
 
     # Alias retained for future FastAPI readability.

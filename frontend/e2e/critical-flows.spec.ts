@@ -18,6 +18,7 @@ function summary(withMeal: boolean): HomeSummaryResponse {
   return {
     date: "2026-11-08", context: null,
     engagement: { state: "active", days_since_last_meal: 0 }, special_period: null,
+    food_streak_days: withMeal ? 1 : 0,
     hero: { kind: "normal", title: "La tua giornata", message: "Tutto aggiornato", icon: "✓" },
     budget: { daily_budget_kcal: 2000, consumed_kcal: withMeal ? 300 : 0,
       available_kcal: withMeal ? 1700 : 2000, maintenance_kcal: 2200,
@@ -61,7 +62,10 @@ async function mockServices(page: Page, options: { failActivityOnce?: boolean; p
     else if (path.startsWith("/home-summary/")) {
       const home = summary(withMeal);
       if (options.loggedMealType) home.meals = home.meals.map((meal) => ({ ...meal, meal_type: options.loggedMealType! }));
-      if (aiMealLogged) home.meals.push({ id: "ai-meal", meal_type: "Pranzo", name: "Pasta al pomodoro", calories: 500 });
+      if (aiMealLogged) {
+        home.meals.push({ id: "ai-meal", meal_type: "Pranzo", name: "Pasta al pomodoro", calories: 500 });
+        home.food_streak_days = 1;
+      }
       json = home;
     }
     else if (path === "/meals/conversational/day-preview") {
@@ -144,10 +148,13 @@ test("signed-in users can navigate the current primary areas", async ({ page }) 
 test("meal deletion updates the current home and survives reload", async ({ page }) => {
   const errors = await mockServices(page);
   await signIn(page);
+  await expect(page.getByText("1 giorno di fila", { exact: true })).toBeVisible();
   page.on("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Elimina", exact: true }).click();
   await expect(page.getByText("Yogurt di prova", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("0 giorni di fila", { exact: true })).toBeVisible();
   await page.reload();
+  await expect(page.getByText("0 giorni di fila", { exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { level: 1 })).toContainText("Test");
   await expect(page.getByRole("heading", { name: "Giornata sotto controllo", exact: true })).toBeVisible();
   await expect(page.getByText("Yogurt di prova", { exact: true })).toHaveCount(0);

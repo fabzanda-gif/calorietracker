@@ -1,3 +1,4 @@
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 from backend.repositories.meals import MealsRepository
@@ -15,6 +16,7 @@ class FakeQuery:
     def eq(self,*a,**k): return self._call("eq",*a,**k)
     def gte(self,*a,**k): return self._call("gte",*a,**k)
     def lte(self,*a,**k): return self._call("lte",*a,**k)
+    def lt(self,*a,**k): return self._call("lt",*a,**k)
     def order(self,*a,**k): return self._call("order",*a,**k)
     def limit(self,*a,**k): return self._call("limit",*a,**k)
     def insert(self,*a,**k): return self._call("insert",*a,**k)
@@ -143,3 +145,47 @@ def test_date_range():
     assert rows[0]["calories"] == 1000
     assert "gte" in names(fake)
     assert "lte" in names(fake)
+
+
+def test_streak_counts_distinct_days_and_stops_at_first_gap():
+    fake = FakeSupabase([
+        {"date": "2026-12-31"}, {"date": "2026-12-31"},
+        {"date": "2026-12-30"}, {"date": "2026-12-28"},
+    ])
+    count, latest = MealsRepository(fake).consecutive_meal_days_before(
+        "u1", date(2027, 1, 1)
+    )
+    assert (count, latest) == (2, {"date": "2026-12-31"})
+    assert ("select", ("date",), {}) in fake.calls
+    assert ("eq", ("user_id", "u1"), {}) in fake.calls
+    assert ("lt", ("date", "2027-01-01"), {}) in fake.calls
+    assert names(fake).count("table") == 1
+
+
+def test_streak_empty_or_interrupted():
+    for rows, expected_latest in [
+        ([], None),
+        ([{"date": "2026-09-01"}], {"date": "2026-09-01"}),
+    ]:
+        fake = FakeSupabase(rows)
+        assert MealsRepository(fake).consecutive_meal_days_before(
+            "u1", date(2027, 1, 1)
+        ) == (0, expected_latest)
+        assert names(fake).count("table") == 1
+
+
+def test_streak_paginates_without_double_counting_or_missing_days():
+    today = date(2027, 1, 1)
+    dates = [
+        {"date": str(today - timedelta(days=i))}
+        for i in range(1, 130)
+    ]
+    first_page = dates[:127] + [dates[126]]
+    fake = FakeSupabase(first_page, dates[127:])
+    count, latest = MealsRepository(fake).consecutive_meal_days_before(
+        "u1", today
+    )
+    assert count == 129
+    assert latest == dates[0]
+    assert ("lt", ("date", dates[126]["date"]), {}) in fake.calls
+    assert names(fake).count("table") == 2

@@ -23,6 +23,9 @@ type HomeCopy = {
   afternoon: string;
   evening: string;
   welcomeBack: string;
+  streakLabel: string;
+  streakDay: string;
+  streakDays: string;
   firstMealTitle: string;
   firstMealBody: string;
   firstMealAction: string;
@@ -114,6 +117,9 @@ const HOME_COPY: Record<AppLocale, HomeCopy> = {
     dinner: "Cena",
     completeProfile: "Completa il profilo per vedere il budget calorico.",
     localeTag: "it-IT",
+    streakLabel: "Diario alimentare",
+    streakDay: "giorno di fila",
+    streakDays: "giorni di fila",
   },
   en: {
     now: "NOW",
@@ -162,6 +168,9 @@ const HOME_COPY: Record<AppLocale, HomeCopy> = {
     dinner: "Dinner",
     completeProfile: "Complete your profile to see your calorie budget.",
     localeTag: "en-GB",
+    streakLabel: "Food diary",
+    streakDay: "day in a row",
+    streakDays: "days in a row",
   },
   nl: {
     now: "NU",
@@ -210,6 +219,9 @@ const HOME_COPY: Record<AppLocale, HomeCopy> = {
     dinner: "Avondeten",
     completeProfile: "Vul je profiel aan om je caloriebudget te zien.",
     localeTag: "nl-NL",
+    streakLabel: "Voedingsdagboek",
+    streakDay: "dag op rij",
+    streakDays: "dagen op rij",
   },
   fr: {
     now: "MAINTENANT",
@@ -258,6 +270,9 @@ const HOME_COPY: Record<AppLocale, HomeCopy> = {
     dinner: "Dîner",
     completeProfile: "Complétez votre profil pour voir votre budget calorique.",
     localeTag: "fr-FR",
+    streakLabel: "Journal alimentaire",
+    streakDay: "jour de suite",
+    streakDays: "jours de suite",
   },
 };
 
@@ -430,6 +445,7 @@ export function HomeLite() {
   }, [summary]);
 
   const returning = summary?.engagement.state === "returning";
+  const streakDays = summary?.food_streak_days;
 
   const heroCopy = useMemo(() => {
     if (!summary) return null;
@@ -528,6 +544,19 @@ export function HomeLite() {
               })}
             </p>
           </div>
+          {typeof streakDays === "number" ? (
+            <div className={styles.foodStreak} role="status">
+              <span className={styles.foodStreakIcon} aria-hidden="true">
+                🔥
+              </span>
+              <div className={styles.foodStreakCopy}>
+                <small>{copy.streakLabel}</small>
+                <strong>
+                  {streakDays.toLocaleString(copy.localeTag)} {streakDays === 1 ? copy.streakDay : copy.streakDays}
+                </strong>
+              </div>
+            </div>
+          ) : null}
         </header>
 
         {loading ? (
