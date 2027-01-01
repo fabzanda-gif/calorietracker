@@ -19,6 +19,7 @@ import {
 } from "@/lib/api/weight";
 import {
   getNutritionProgress,
+  getAllNutritionProgress,
   type NutritionProgressItem,
   type NutritionProgressResponse,
 } from "@/lib/api/progress";
@@ -33,8 +34,8 @@ const insightCopy = {
   fr: { weight: "Poids", weightDown: (value: string) => `Poids en baisse de ${value} kg`, weightUp: (value: string) => `Poids en hausse de ${value} kg`, weightBody: "Variation entre la première et la dernière mesure de la période sélectionnée.", budget: "Budget", within: (a: number, b: number) => `${a} jours sur ${b} dans le budget`, over: (a: number, b: number) => `${a} jours sur ${b} au-dessus du budget`, budgetGood: (p: number) => `Vous êtes resté dans le budget calculé par SanoSync pendant ${p}% des jours comparables.`, budgetOther: (p: number) => `Vous êtes resté dans le budget pendant ${p}% des jours où une comparaison était disponible.`, mealLabels: ["petit-déjeuner", "déjeuner", "dîner", "autres repas"], distribution: "Répartition", mealTitle: (label: string, p: number) => `${label.charAt(0).toUpperCase()}${label.slice(1)} représente ${p}% des calories`, mealBody: "C'est le moment de la journée qui pèse le plus dans la répartition calorique de la période sélectionnée.", protein: "Protéines", proteinTitle: (value: string) => `${value} g de protéines par jour`, proteinBody: "Moyenne quotidienne calculée sur les jours enregistrés de la période nutritionnelle sélectionnée.", activity: "Activité", activityTitle: (days: number) => `${days} ${days === 1 ? "jour actif" : "jours actifs"} sur la période`, activityBody: (total: string, average: string) => `${total} kcal enregistrées au total · ${average} kcal par jour actif.` },
 } as const;
 
-type RangeKey = "30" | "90" | "180" | "all";
-type NutritionRangeKey = "7" | "30" | "90";
+type RangeKey = "30" | "90" | "180" | "365" | "all";
+type NutritionRangeKey = "7" | "30" | "90" | "180" | "365" | "all";
 type NutritionMetric =
   | "calories"
   | "macros"
@@ -51,27 +52,28 @@ const NUTRITION_RANGE_OPTIONS: Array<{
   { key: "7", label: "7g" },
   { key: "30", label: "30g" },
   { key: "90", label: "90g" },
+  { key: "180", label: "180g" },
+  { key: "365", label: "365g" },
+  { key: "all", label: "all" },
 ];
 
 
-const RANGE_OPTIONS: RangeKey[] = ["30", "90", "180", "all"];
+const RANGE_OPTIONS: RangeKey[] = ["30", "90", "180", "365", "all"];
 
 function todayIso(): string {
-  return new Date().toISOString().slice(0, 10);
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
 
 function nutritionDateRange(
-  range: NutritionRangeKey,
+  range: Exclude<NutritionRangeKey, "all">,
 ): {
   startDate: string;
   endDate: string;
 } {
-  const end = new Date();
-  const start = new Date();
-
-  start.setDate(
-    end.getDate() - Number(range) + 1,
-  );
+  const end = new Date(todayIso() + "T00:00:00Z");
+  const start = new Date(end);
+  start.setUTCDate(end.getUTCDate() - Number(range) + 1);
 
   return {
     startDate: start.toISOString().slice(0, 10),
@@ -171,983 +173,166 @@ function filterByRange(
   });
 }
 
-function movingAverage(
-  values: number[],
-  windowSize = 7,
-): Array<number | null> {
-  return values.map((_, index) => {
-    const start = Math.max(
-      0,
-      index - windowSize + 1,
-    );
+const HISTORY_COPY = {
+  it: { allHistory: "Tutto lo storico", weightPeriod: "Periodo peso", nutritionPeriod: "Periodo nutrizione e attività", dateSelected: "Data selezionata", selectDate: "Seleziona una data", gap: "Gli intervalli senza pesate restano vuoti.", onlyLogged: "Solo giorni registrati · tocca una barra per i dettagli", recorded: "Registrato", points: "pesate", noEstimate: "Non disponibile", loggedMeals: "Pasti registrati", loggedActivities: "Attività registrate" },
+  en: { allHistory: "All history", weightPeriod: "Weight period", nutritionPeriod: "Nutrition and activity period", dateSelected: "Selected date", selectDate: "Select a date", gap: "Gaps without weigh-ins remain empty.", onlyLogged: "Logged days only · select a bar for details", recorded: "Recorded", points: "weigh-ins", noEstimate: "Not available", loggedMeals: "Logged meals", loggedActivities: "Logged activities" },
+  nl: { allHistory: "Hele geschiedenis", weightPeriod: "Gewichtsperiode", nutritionPeriod: "Voedings- en activiteitsperiode", dateSelected: "Geselecteerde datum", selectDate: "Selecteer een datum", gap: "Perioden zonder wegingen blijven leeg.", onlyLogged: "Alleen geregistreerde dagen · selecteer een staaf", recorded: "Geregistreerd", points: "wegingen", noEstimate: "Niet beschikbaar", loggedMeals: "Geregistreerde maaltijden", loggedActivities: "Geregistreerde activiteiten" },
+  fr: { allHistory: "Tout l’historique", weightPeriod: "Période de poids", nutritionPeriod: "Période nutrition et activité", dateSelected: "Date sélectionnée", selectDate: "Sélectionner une date", gap: "Les intervalles sans pesée restent vides.", onlyLogged: "Jours enregistrés uniquement · sélectionnez une barre", recorded: "Enregistré", points: "pesées", noEstimate: "Non disponible", loggedMeals: "Repas enregistrés", loggedActivities: "Activités enregistrées" },
+} as const;
 
-    const window = values.slice(
-      start,
-      index + 1,
-    );
-
-    if (!window.length) {
-      return null;
-    }
-
-    return (
-      window.reduce(
-        (sum, value) => sum + value,
-        0,
-      ) / window.length
-    );
-  });
+const dayMs = 86400000;
+function dateTime(date: string) { return Date.parse(date + "T00:00:00Z"); }
+function fullDate(date: string, locale: string) {
+  return new Date(date + "T12:00:00").toLocaleDateString(locale, { day: "numeric", month: "short", year: "numeric" });
+}
+function timeline(items: { date: string }[], width: number, pad: number) {
+  const first = dateTime(items[0].date);
+  const last = dateTime(items[items.length - 1].date);
+  return (date: string) => first === last ? width / 2 : pad + (dateTime(date) - first) / (last - first) * (width - 2 * pad);
+}
+function weightSegments(items: WeightEntry[]) {
+  const segments: WeightEntry[][] = [];
+  for (const item of items) {
+    const current = segments.at(-1);
+    if (!current || dateTime(item.date) - dateTime(current.at(-1)!.date) > 21 * dayMs) segments.push([item]);
+    else current.push(item);
+  }
+  return segments;
+}
+function WeightPlot({ items, hero = false }: { items: WeightEntry[]; hero?: boolean }) {
+  const { locale } = useI18n();
+  const copy = progressCopy[locale], history = HISTORY_COPY[locale], displayLocale = progressLocale[locale];
+  const [selectedId, setSelectedId] = useState<string | number | null>(null);
+  if (!items.length) return <div className={hero ? styles.heroChartEmpty : styles.emptyChart}>{copy.noWeights}</div>;
+  const selected = items.find(item => item.id === selectedId) ?? items.at(-1)!;
+  const width = hero ? 560 : 900, height = hero ? 170 : 340;
+  const pad = hero ? 18 : 54, top = 18, bottom = hero ? 18 : 40;
+  const min = Math.min(...items.map(item => Number(item.weight)));
+  const max = Math.max(...items.map(item => Number(item.weight)));
+  const margin = Math.max(.5, (max - min) * .15);
+  const low = min - margin, high = max + margin;
+  const x = timeline(items, width, pad);
+  const y = (weight: number) => top + (high - weight) / (high - low) * (height - top - bottom);
+  const groups = weightSegments(items);
+  const labels = Array.from(new Set([0, Math.floor((items.length - 1) / 2), items.length - 1]));
+  const lines = groups.filter(group => group.length > 1);
+  const hasTrend = !hero && groups.some(group => group.length >= 7);
+  const svg = (
+    <svg className={hero ? undefined : styles.chart} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={copy.weightTrend}>
+      {[0,.33,.66,1].map(ratio => {
+        const value = low + (high - low) * ratio, yy = y(value);
+        return <g key={ratio}><line x1={pad} x2={width-pad} y1={yy} y2={yy} className={hero ? styles.heroGridLine : styles.gridLine} />
+          {!hero && <text x={pad-10} y={yy+4} textAnchor="end" className={styles.axisLabel}>{formatWeight(value, displayLocale)}</text>}</g>;
+      })}
+      {lines.map(group => <polyline key={group[0].id} points={group.map(item => `${x(item.date)},${y(Number(item.weight))}`).join(" ")} fill="none" className={hero ? styles.heroTrendLine : styles.weightLine} />)}
+      {hasTrend && groups.filter(group => group.length >= 7).map(group => <polyline key={`trend-${group[0].id}`} points={group.slice(6).map((item, index) => {
+        const average = group.slice(index, index+7).reduce((sum, entry) => sum + Number(entry.weight), 0) / 7;
+        return `${x(item.date)},${y(average)}`;
+      }).join(" ")} fill="none" className={styles.trendLine} />)}
+      {items.map(item => {
+        const label = `${fullDate(item.date, displayLocale)}: ${formatWeight(Number(item.weight), displayLocale)} kg`;
+        const isSelected = selected.id === item.id;
+        return <g key={item.id} role="button" aria-label={label} aria-pressed={isSelected} tabIndex={0} className={styles.chartMark}
+          onClick={() => setSelectedId(item.id)} onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); setSelectedId(item.id); } }}>
+          <circle cx={x(item.date)} cy={y(Number(item.weight))} r={hero ? 8 : 10} fill="transparent" />
+          <circle cx={x(item.date)} cy={y(Number(item.weight))} r={isSelected ? (hero ? 5 : 6) : (hero ? 3 : 4)} className={hero ? styles.heroTrendPoint : styles.weightPoint} />
+          <title>{label}</title>
+        </g>;
+      })}
+      {!hero && labels.map(index => <text key={index} x={x(items[index].date)} y={height-10} textAnchor={index === 0 ? "start" : index === items.length-1 ? "end" : "middle"} className={styles.dateLabel}>{fullDate(items[index].date, displayLocale)}</text>)}
+    </svg>
+  );
+  return <div className={hero ? styles.heroPlot : undefined}>
+    {!hero && <div className={styles.chartLegend}><span><i className={styles.legendActual}/>{copy.measurements}</span>{hasTrend && <span><i className={styles.legendTrend}/>{copy.sevenTrend}</span>}</div>}
+    <div className={hero ? undefined : styles.chartScroll}>{svg}</div>
+    {hero && <div className={styles.heroChartDates}><span>{fullDate(items[0].date, displayLocale)}</span><span>{fullDate(items.at(-1)!.date, displayLocale)}</span></div>}
+    <div className={hero ? styles.heroSelected : styles.chartSelected} role="status">
+      <span>{fullDate(selected.date, displayLocale)}</span><strong>{formatWeight(Number(selected.weight), displayLocale)} kg</strong>
+    </div>
+    {!hero && <div className={styles.chartHint}>{history.gap}</div>}
+  </div>;
+}
+function WeightChart({ items }: { items: WeightEntry[] }) { return <WeightPlot items={items} />; }
+function HeroWeightChart({ items, range, onRange }: { items: WeightEntry[]; range: RangeKey; onRange: (range: RangeKey) => void }) {
+  const { locale } = useI18n();
+  const copy=progressCopy[locale], history=HISTORY_COPY[locale];
+  return <div className={styles.heroChartWrap}>
+    <div className={styles.heroChartTitle}>
+      <span>{copy.weightHeading} · {items.length} {history.points}</span>
+      <select aria-label={history.weightPeriod} value={range} onChange={event => onRange(event.target.value as RangeKey)}>
+        {RANGE_OPTIONS.map(option => <option key={option} value={option}>{option === "all" ? history.allHistory : `${option} ${copy.days}`}</option>)}
+      </select>
+    </div>
+    <WeightPlot items={items} hero />
+  </div>;
 }
 
-function WeightChart({
-  items,
-}: {
-  items: WeightEntry[];
-}) {
+function DailyMetricsChart({ items, metric }: { items: NutritionProgressItem[]; metric: NutritionMetric }) {
   const { locale } = useI18n();
-  const copy = progressCopy[locale];
-  const displayLocale = progressLocale[locale];
-  const width = 900;
-  const height = 360;
-  const paddingX = 54;
-  const paddingTop = 32;
-  const paddingBottom = 54;
-
-  if (items.length === 0) {
-    return (
-      <div className={styles.emptyChart}>
-        <strong>{copy.noWeights}</strong>
-        <span>
-          {copy.addMeasurement}
-        </span>
-      </div>
-    );
-  }
-
-  const weights = items.map(
-    (item) => Number(item.weight),
-  );
-
-  const trendWeights = movingAverage(
-    weights,
-    7,
-  );
-
-  let minWeight = Math.min(...weights);
-  let maxWeight = Math.max(...weights);
-
-  if (minWeight === maxWeight) {
-    minWeight -= 1;
-    maxWeight += 1;
-  } else {
-    const margin = Math.max(
-      0.5,
-      (maxWeight - minWeight) * 0.15,
-    );
-    minWeight -= margin;
-    maxWeight += margin;
-  }
-
-  const innerWidth =
-    width - paddingX * 2;
-
-  const innerHeight =
-    height - paddingTop - paddingBottom;
-
-  function xFor(index: number): number {
-    if (items.length === 1) {
-      return width / 2;
-    }
-
-    return (
-      paddingX +
-      (index / (items.length - 1)) *
-        innerWidth
-    );
-  }
-
-  function yFor(weight: number): number {
-    const ratio =
-      (weight - minWeight) /
-      (maxWeight - minWeight);
-
-    return (
-      paddingTop +
-      innerHeight -
-      ratio * innerHeight
-    );
-  }
-
-  const points = items
-    .map(
-      (item, index) =>
-        `${xFor(index)},${yFor(
-          Number(item.weight),
-        )}`,
-    )
-    .join(" ");
-
-  const trendPoints = trendWeights
-    .map((value, index) => {
-      if (value === null) {
-        return null;
-      }
-
-      return `${xFor(index)},${yFor(
-        value,
-      )}`;
-    })
-    .filter(
-      (value): value is string =>
-        value !== null,
-    )
-    .join(" ");
-
-  const gridValues = Array.from(
-    { length: 4 },
-    (_, index) =>
-      minWeight +
-      ((maxWeight - minWeight) * index) / 3,
-  ).reverse();
-
-  const labelIndexes = Array.from(
-    new Set([
-      0,
-      Math.floor((items.length - 1) / 2),
-      items.length - 1,
-    ]),
-  );
-
-  return (
+  const copy = progressCopy[locale], history = HISTORY_COPY[locale], displayLocale = progressLocale[locale];
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  const relevant = items.filter(item => metric === "activity" ? item.activity_count > 0 : item.meal_count > 0);
+  if (!relevant.length) return <div className={styles.emptyChart}><strong>{copy.noPeriodData}</strong><span>{copy.loggedDataHere}</span></div>;
+  const selected = relevant.find(item => item.date === selectedDate) ?? relevant.at(-1)!;
+  const parts = (item: NutritionProgressItem): Array<{ label: string; value: number; style: string }> => {
+    if (metric === "macros") return [
+      {label:copy.protein,value:item.protein_g,style:styles.macroProteinBar},{label:copy.carbs,value:item.carbs_g,style:styles.macroCarbsBar},{label:copy.fat,value:item.fat_g,style:styles.macroFatBar},
+    ];
+    if (metric === "meals") return [
+      {label:copy.breakfast,value:item.breakfast_kcal,style:styles.mealBreakfastBar},{label:copy.lunch,value:item.lunch_kcal,style:styles.mealLunchBar},{label:copy.dinner,value:item.dinner_kcal,style:styles.mealDinnerBar},{label:copy.other,value:item.other_kcal,style:styles.mealOtherBar},
+    ];
+    return [{ label: metric === "activity" ? copy.activity : copy.consumed, value: metricValue(item,metric), style: metric === "activity" ? (item.activity_kcal < 500 ? styles.activityBarLow : styles.activityBarHigh) : (item.budget_kcal != null && item.consumed_kcal > item.budget_kcal ? styles.calorieBarOver : styles.calorieBar) }];
+  };
+  const displayValue = (value: number) => `${roundKcal(value,displayLocale)} ${metricUnit(metric)}`;
+  const span = (dateTime(relevant.at(-1)!.date)-dateTime(relevant[0].date))/dayMs;
+  const width = Math.max(900, Math.min(3000, 120 + span * 9)), height=360, pad=58, top=24, bottom=50;
+  const innerHeight=height-top-bottom, baseline=height-bottom;
+  const x=timeline(relevant,width,pad);
+  const values = relevant.flatMap(item => [parts(item).reduce((sum,part)=>sum+part.value,0), ...(metric==="calories" && item.budget_kcal!=null ? [item.budget_kcal] : [])]);
+  const step = metric==="macros" ? 25 : 250;
+  const max = Math.max(step,Math.ceil(Math.max(...values)*1.1/step)*step);
+  const y=(value:number)=>baseline - value/max*innerHeight;
+  const pitch=span > 0 ? (width-2*pad)/span : 40;
+  const barWidth=Math.min(28, Math.max(2,pitch*.68));
+  const tickCount=Math.min(7, Math.max(2, Math.floor(width/270)));
+  const ticks=Array.from(new Set(Array.from({length:tickCount},(_,i)=>new Date(dateTime(relevant[0].date)+Math.round(i*span/(tickCount-1))*dayMs).toISOString().slice(0,10))));
+  return <div className={styles.calorieChartWrap}>
+    <div className={styles.chartLegend}>{metric === "calories" ? <><span><i className={styles.legendCalories}/>{copy.consumed}</span><span><i className={styles.legendBudget}/>{copy.budget}</span></> : metric === "activity" ? <><span><i className={styles.legendActivityLow}/> &lt; 500 kcal</span><span><i className={styles.legendActivityHigh}/> ≥ 500 kcal</span></> : parts(selected).map(part => <span key={part.label}><i className={part.style}/>{part.label}</span>)}</div>
+    <div className={styles.chartHint}>{history.onlyLogged}</div>
     <div className={styles.chartScroll}>
-      <div className={styles.chartLegend}>
-        <span>
-          <i className={styles.legendActual} />
-          {copy.measurements}
-        </span>
-
-        <span>
-          <i className={styles.legendTrend} />
-          {copy.sevenTrend}
-        </span>
-      </div>
-
-      <svg
-        className={styles.chart}
-        viewBox={`0 0 ${width} ${height}`}
-        role="img"
-        aria-label={copy.weightTrend}
-      >
-        {gridValues.map((value) => {
-          const y = yFor(value);
-
-          return (
-            <g key={value}>
-              <line
-                x1={paddingX}
-                x2={width - paddingX}
-                y1={y}
-                y2={y}
-                className={styles.gridLine}
-              />
-              <text
-                x={paddingX - 12}
-                y={y + 5}
-                textAnchor="end"
-                className={styles.axisLabel}
-              >
-                {formatWeight(value, displayLocale)}
-              </text>
-            </g>
-          );
+      <svg className={styles.chart} style={{minWidth:Math.min(width, 3000)}} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={metricLabel(metric,copy)}>
+        {Array.from({length:5},(_,i)=>max*i/4).map(value=><g key={value}><line x1={pad} x2={width-pad} y1={y(value)} y2={y(value)} className={styles.gridLine}/><text x={pad-10} y={y(value)+4} textAnchor="end" className={styles.axisLabel}>{roundKcal(value,displayLocale)}</text></g>)}
+        {relevant.map((item,index) => {
+          let sum=0;
+          const previous=relevant[index-1], isSelected=selected.date===item.date, segments=parts(item);
+          const label=`${fullDate(item.date,displayLocale)}: ${segments.map(part=>`${part.label} ${displayValue(part.value)}`).join(", ")}`;
+          const hitWidth=Math.min(40,pitch*.96);
+          return <g key={item.date} role="button" aria-pressed={isSelected} aria-label={label} tabIndex={0} className={styles.chartMark}
+            onClick={()=>setSelectedDate(item.date)} onKeyDown={event=>{if(event.key==="Enter"||event.key===" "){event.preventDefault();setSelectedDate(item.date);}}}>
+            <rect x={x(item.date)-hitWidth/2} y={top} width={hitWidth} height={innerHeight} fill="transparent" className={isSelected ? styles.selectedDay : undefined}/>
+            {segments.map(part=>{const start=sum;sum+=part.value;return <rect key={part.label} x={x(item.date)-barWidth/2} y={y(sum)} width={barWidth} height={Math.max(part.value>0?1:0, y(start)-y(sum))} rx="2" className={part.style}/>;})}
+            {metric==="calories" && item.budget_kcal!=null && <>
+              {previous?.budget_kcal!=null && dateTime(item.date)-dateTime(previous.date)===dayMs && <line x1={x(previous.date)} y1={y(previous.budget_kcal)} x2={x(item.date)} y2={y(item.budget_kcal)} className={styles.budgetLine}/>}
+              <circle cx={x(item.date)} cy={y(item.budget_kcal)} r="3" className={styles.budgetDot}/>
+            </>}
+            <title>{label}</title>
+          </g>;
         })}
-
-        <polyline
-          points={points}
-          fill="none"
-          className={styles.weightLine}
-        />
-
-        {trendPoints ? (
-          <polyline
-            points={trendPoints}
-            fill="none"
-            className={styles.trendLine}
-          />
-        ) : null}
-
-        {items.map((item, index) => (
-          <circle
-            key={`${item.id}-${item.date}`}
-            cx={xFor(index)}
-            cy={yFor(Number(item.weight))}
-            r="6"
-            className={styles.weightPoint}
-          >
-            <title>
-              {formatDate(item.date, displayLocale)}
-              {": "}
-              {formatWeight(
-                Number(item.weight),
-                displayLocale,
-              )}
-              {" kg"}
-            </title>
-          </circle>
-        ))}
-
-        {labelIndexes.map((index) => (
-          <text
-            key={index}
-            x={xFor(index)}
-            y={height - 18}
-            textAnchor={
-              index === 0
-                ? "start"
-                : index === items.length - 1
-                  ? "end"
-                  : "middle"
-            }
-            className={styles.dateLabel}
-          >
-            {formatDate(items[index].date, displayLocale)}
-          </text>
-        ))}
+        {ticks.map((tick,index)=><text key={tick} x={x(tick)} y={height-16} textAnchor={ticks.length===1?"middle":index===0?"start":index===ticks.length-1?"end":"middle"} className={styles.dateLabel}>{fullDate(tick,displayLocale)}</text>)}
       </svg>
     </div>
-  );
-}
-
-function HeroWeightChart({
-  items,
-  range,
-}: {
-  items: WeightEntry[];
-  range: RangeKey;
-}) {
-  const { locale } = useI18n();
-  const copy = progressCopy[locale];
-  const displayLocale = progressLocale[locale];
-  if (items.length < 2) {
-    return (
-      <div className={styles.heroChartEmpty}>
-        {copy.needTwo}
-      </div>
-    );
-  }
-
-  const width = 560;
-  const height = 170;
-  const padding = 18;
-  const values = items.map((item) => Number(item.weight));
-  const minimum = Math.min(...values);
-  const maximum = Math.max(...values);
-  const spread = Math.max(1, maximum - minimum);
-  const xFor = (index: number) =>
-    padding + (index / (items.length - 1)) * (width - padding * 2);
-  const yFor = (value: number) =>
-    padding + (1 - (value - minimum) / spread) * (height - padding * 2);
-  const points = values
-    .map((value, index) => `${xFor(index)},${yFor(value)}`)
-    .join(" ");
-
-  const rangeTitle =
-    range === "30"
-      ? copy.last30
-      : range === "90"
-        ? copy.last90
-        : range === "180"
-          ? copy.last6Months
-          : copy.wholePeriod;
-
-  const rangeStartLabel =
-    range === "30"
-      ? `30 ${copy.daysAgo}`
-      : range === "90"
-        ? `90 ${copy.daysAgo}`
-        : range === "180"
-          ? `6 ${copy.monthsAgo}`
-          : formatDate(items[0].date, displayLocale);
-
-  return (
-    <div className={styles.heroChartWrap}>
-      <div className={styles.heroChartTitle}>
-        <span>{copy.weightHeading} · {rangeTitle}</span>
-        <strong>{formatWeight(values[0], displayLocale)} → {formatWeight(values[values.length - 1], displayLocale)} kg</strong>
-      </div>
-      <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={`${copy.weightTrend}: ${rangeTitle}`}>
-        {[0.25, 0.5, 0.75].map((ratio) => (
-          <line key={ratio} x1={padding} x2={width - padding} y1={height * ratio} y2={height * ratio} className={styles.heroGridLine} />
-        ))}
-        <polyline points={points} fill="none" className={styles.heroTrendLine} />
-        {items.map((item, index) => (
-          <circle key={`${item.id}-hero`} cx={xFor(index)} cy={yFor(Number(item.weight))} r="3.5" className={styles.heroTrendPoint} />
-        ))}
-      </svg>
-      <div className={styles.heroChartDates}>
-        <span>{rangeStartLabel}</span>
-        <span>{copy.today}</span>
+    <div className={styles.metricDetail}>
+      <label>{history.selectDate}<select aria-label={history.selectDate} value={selected.date} onChange={event=>setSelectedDate(event.target.value)}>
+        {[...relevant].reverse().map(item=><option key={item.date} value={item.date}>{fullDate(item.date, displayLocale)}</option>)}
+      </select></label>
+      <div className={styles.metricDetailValues} role="status">
+        <strong>{fullDate(selected.date,displayLocale)}</strong>
+        {parts(selected).map(part=><span key={part.label}>{part.label}: <b>{displayValue(part.value)}</b></span>)}
+        {metric==="calories" && <span>{copy.budget}: <b>{selected.budget_kcal==null?"—":displayValue(selected.budget_kcal)}</b></span>}
+        <span>{metric==="activity"?history.loggedActivities:history.loggedMeals}: {metric==="activity"?selected.activity_count:selected.meal_count}</span>
       </div>
     </div>
-  );
-}
-
-function DailyMetricsChart({
-  items,
-  metric,
-}: {
-  items: NutritionProgressItem[];
-  metric: NutritionMetric;
-}) {
-  const { locale } = useI18n();
-  const copy = progressCopy[locale];
-  const displayLocale = progressLocale[locale];
-  const relevantItems =
-    metric === "activity"
-      ? items.filter(
-          (item) =>
-            item.meal_count > 0 ||
-            item.activity_count > 0,
-        )
-      : items.filter(
-          (item) => item.meal_count > 0,
-        );
-
-  if (!relevantItems.length) {
-    return (
-      <div className={styles.emptyChart}>
-        <strong>
-          {copy.noPeriodData}
-        </strong>
-        <span>
-          {copy.loggedDataHere}
-        </span>
-      </div>
-    );
-  }
-
-  const width = 900;
-  const height = 370;
-  const paddingX = 54;
-  const paddingTop = 34;
-  const paddingBottom = 58;
-
-  const values = relevantItems.flatMap(
-    (item) => {
-      if (metric === "macros") {
-        return [
-          item.protein_g +
-            item.carbs_g +
-            item.fat_g,
-        ];
-      }
-
-      if (metric === "meals") {
-        return [
-          item.breakfast_kcal +
-            item.lunch_kcal +
-            item.dinner_kcal +
-            item.other_kcal,
-        ];
-      }
-
-      const primary = metricValue(
-        item,
-        metric,
-      );
-
-      if (
-        metric === "calories" &&
-        item.budget_kcal !== null
-      ) {
-        return [
-          primary,
-          item.budget_kcal,
-        ];
-      }
-
-      return [primary];
-    },
-  );
-
-  const minimumScale =
-    metric === "calories" ||
-    metric === "meals"
-      ? 500
-      : metric === "activity"
-        ? 100
-        : 25;
-
-  const maxValue = Math.max(
-    minimumScale,
-    ...values,
-  );
-
-  const step =
-    metric === "calories" ||
-    metric === "meals"
-      ? 250
-      : metric === "activity"
-        ? 100
-        : 25;
-
-  const chartMax =
-    Math.ceil(
-      (maxValue * 1.12) / step,
-    ) * step;
-
-  const innerWidth =
-    width - paddingX * 2;
-
-  const innerHeight =
-    height -
-    paddingTop -
-    paddingBottom;
-
-  function xFor(index: number): number {
-    if (relevantItems.length === 1) {
-      return width / 2;
-    }
-
-    return (
-      paddingX +
-      (index /
-        (relevantItems.length - 1)) *
-        innerWidth
-    );
-  }
-
-  function yFor(value: number): number {
-    return (
-      paddingTop +
-      innerHeight -
-      (value / chartMax) *
-        innerHeight
-    );
-  }
-
-  const barWidth = Math.max(
-    7,
-    Math.min(
-      28,
-      (innerWidth /
-        Math.max(
-          relevantItems.length,
-          1,
-        )) *
-        0.52,
-    ),
-  );
-
-  const budgetPoints =
-    metric === "calories"
-      ? relevantItems
-          .map((item, index) => {
-            if (
-              item.budget_kcal === null
-            ) {
-              return null;
-            }
-
-            return `${xFor(
-              index,
-            )},${yFor(
-              item.budget_kcal,
-            )}`;
-          })
-          .filter(
-            (
-              value,
-            ): value is string =>
-              value !== null,
-          )
-          .join(" ")
-      : "";
-
-  const gridValues = Array.from(
-    { length: 5 },
-    (_, index) =>
-      (chartMax / 4) * index,
-  ).reverse();
-
-  const labelIndexes = Array.from(
-    new Set([
-      0,
-      Math.floor(
-        (relevantItems.length - 1) /
-          2,
-      ),
-      relevantItems.length - 1,
-    ]),
-  );
-
-  return (
-    <div className={styles.calorieChartWrap}>
-      <div className={styles.chartLegend}>
-        {metric === "macros" ? (
-          <>
-            <span>
-              <i className={styles.legendProtein} />
-              {copy.protein}
-            </span>
-
-            <span>
-              <i className={styles.legendCarbs} />
-              {copy.carbs}
-            </span>
-
-            <span>
-              <i className={styles.legendFat} />
-              {copy.fat}
-            </span>
-          </>
-        ) : metric === "meals" ? (
-          <>
-            <span>
-              <i className={styles.legendBreakfast} />
-              {copy.breakfast}
-            </span>
-
-            <span>
-              <i className={styles.legendLunch} />
-              {copy.lunch}
-            </span>
-
-            <span>
-              <i className={styles.legendDinner} />
-              {copy.dinner}
-            </span>
-
-            <span>
-              <i className={styles.legendOtherMeal} />
-              Altro
-            </span>
-          </>
-        ) : metric === "activity" ? (
-          <>
-            <span>
-              <i
-                className={
-                  styles.legendActivityLow
-                }
-              />
-              Meno di 500 kcal
-            </span>
-
-            <span>
-              <i
-                className={
-                  styles.legendActivityHigh
-                }
-              />
-              500 kcal o più
-            </span>
-          </>
-        ) : (
-          <>
-            <span>
-              <i className={styles.legendCalories} />
-              {metric === "calories"
-                ? copy.consumed
-                : metricLabel(metric, copy)}
-            </span>
-
-            {metric === "calories" ? (
-              <span>
-                <i className={styles.legendBudget} />
-                {copy.budget}
-              </span>
-            ) : null}
-          </>
-        )}
-      </div>
-
-      <div className={styles.chartScroll}>
-        <svg
-          className={styles.chart}
-          viewBox={`0 0 ${width} ${height}`}
-          role="img"
-          aria-label={metricLabel(metric, copy)}
-        >
-          {gridValues.map((value) => {
-            const y = yFor(value);
-
-            return (
-              <g key={value}>
-                <line
-                  x1={paddingX}
-                  x2={width - paddingX}
-                  y1={y}
-                  y2={y}
-                  className={
-                    styles.gridLine
-                  }
-                />
-
-                <text
-                  x={paddingX - 12}
-                  y={y + 5}
-                  textAnchor="end"
-                  className={
-                    styles.axisLabel
-                  }
-                >
-                  {Math.round(value)}
-                </text>
-              </g>
-            );
-          })}
-
-          {relevantItems.map(
-            (item, index) => {
-              const x =
-                xFor(index) -
-                barWidth / 2;
-
-              if (metric === "macros") {
-                const protein =
-                  item.protein_g;
-                const carbs =
-                  item.carbs_g;
-                const fat =
-                  item.fat_g;
-
-                const proteinHeight =
-                  (protein / chartMax) *
-                  innerHeight;
-
-                const carbsHeight =
-                  (carbs / chartMax) *
-                  innerHeight;
-
-                const fatHeight =
-                  (fat / chartMax) *
-                  innerHeight;
-
-                const baseline =
-                  paddingTop +
-                  innerHeight;
-
-                const proteinY =
-                  baseline -
-                  proteinHeight;
-
-                const carbsY =
-                  proteinY -
-                  carbsHeight;
-
-                const fatY =
-                  carbsY -
-                  fatHeight;
-
-                return (
-                  <g
-                    key={`macros-${item.date}`}
-                  >
-                    <rect
-                      x={x}
-                      y={proteinY}
-                      width={barWidth}
-                      height={Math.max(
-                        1,
-                        proteinHeight,
-                      )}
-                      rx="4"
-                      className={
-                        styles.macroProteinBar
-                      }
-                    >
-                      <title>
-                        {formatDate(item.date, displayLocale)}
-                        {`: ${copy.protein} `}
-                        {Math.round(protein)}
-                        {" g"}
-                      </title>
-                    </rect>
-
-                    <rect
-                      x={x}
-                      y={carbsY}
-                      width={barWidth}
-                      height={Math.max(
-                        1,
-                        carbsHeight,
-                      )}
-                      className={
-                        styles.macroCarbsBar
-                      }
-                    >
-                      <title>
-                        {formatDate(item.date, displayLocale)}
-                        {`: ${copy.carbs} `}
-                        {Math.round(carbs)}
-                        {" g"}
-                      </title>
-                    </rect>
-
-                    <rect
-                      x={x}
-                      y={fatY}
-                      width={barWidth}
-                      height={Math.max(
-                        1,
-                        fatHeight,
-                      )}
-                      rx="4"
-                      className={
-                        styles.macroFatBar
-                      }
-                    >
-                      <title>
-                        {formatDate(item.date, displayLocale)}
-                        {`: ${copy.fat} `}
-                        {Math.round(fat)}
-                        {" g"}
-                      </title>
-                    </rect>
-                  </g>
-                );
-              }
-
-              if (metric === "meals") {
-                const breakfast =
-                  item.breakfast_kcal;
-                const lunch =
-                  item.lunch_kcal;
-                const dinner =
-                  item.dinner_kcal;
-                const other =
-                  item.other_kcal;
-
-                const breakfastHeight =
-                  (breakfast / chartMax) *
-                  innerHeight;
-
-                const lunchHeight =
-                  (lunch / chartMax) *
-                  innerHeight;
-
-                const dinnerHeight =
-                  (dinner / chartMax) *
-                  innerHeight;
-
-                const otherHeight =
-                  (other / chartMax) *
-                  innerHeight;
-
-                const baseline =
-                  paddingTop +
-                  innerHeight;
-
-                const breakfastY =
-                  baseline -
-                  breakfastHeight;
-
-                const lunchY =
-                  breakfastY -
-                  lunchHeight;
-
-                const dinnerY =
-                  lunchY -
-                  dinnerHeight;
-
-                const otherY =
-                  dinnerY -
-                  otherHeight;
-
-                return (
-                  <g
-                    key={`meals-${item.date}`}
-                  >
-                    <rect
-                      x={x}
-                      y={breakfastY}
-                      width={barWidth}
-                      height={Math.max(
-                        1,
-                        breakfastHeight,
-                      )}
-                      rx="4"
-                      className={
-                        styles.mealBreakfastBar
-                      }
-                    >
-                      <title>
-                        {formatDate(item.date, displayLocale)}
-                        {`: ${copy.breakfast} `}
-                        {Math.round(breakfast)}
-                        {" kcal"}
-                      </title>
-                    </rect>
-
-                    <rect
-                      x={x}
-                      y={lunchY}
-                      width={barWidth}
-                      height={Math.max(
-                        1,
-                        lunchHeight,
-                      )}
-                      className={
-                        styles.mealLunchBar
-                      }
-                    >
-                      <title>
-                        {formatDate(item.date, displayLocale)}
-                        {`: ${copy.lunch} `}
-                        {Math.round(lunch)}
-                        {" kcal"}
-                      </title>
-                    </rect>
-
-                    <rect
-                      x={x}
-                      y={dinnerY}
-                      width={barWidth}
-                      height={Math.max(
-                        1,
-                        dinnerHeight,
-                      )}
-                      className={
-                        styles.mealDinnerBar
-                      }
-                    >
-                      <title>
-                        {formatDate(item.date, displayLocale)}
-                        {`: ${copy.dinner} `}
-                        {Math.round(dinner)}
-                        {" kcal"}
-                      </title>
-                    </rect>
-
-                    {other > 0 ? (
-                      <rect
-                        x={x}
-                        y={otherY}
-                        width={barWidth}
-                        height={Math.max(
-                          1,
-                          otherHeight,
-                        )}
-                        rx="4"
-                        className={
-                          styles.mealOtherBar
-                        }
-                      >
-                        <title>
-                          {formatDate(item.date, displayLocale)}
-                          {": Altro "}
-                          {Math.round(other)}
-                          {" kcal"}
-                        </title>
-                      </rect>
-                    ) : null}
-                  </g>
-                );
-              }
-
-              const value =
-                metricValue(
-                  item,
-                  metric,
-                );
-
-              const y = yFor(value);
-
-              const barHeight =
-                paddingTop +
-                innerHeight -
-                y;
-
-              const overBudget =
-                metric === "calories" &&
-                item.budget_kcal !==
-                  null &&
-                value >
-                  item.budget_kcal;
-
-              return (
-                <rect
-                  key={`bar-${item.date}`}
-                  x={x}
-                  y={y}
-                  width={barWidth}
-                  height={Math.max(
-                    2,
-                    barHeight,
-                  )}
-                  rx="5"
-                  className={
-                    metric === "activity"
-                      ? value < 500
-                        ? styles.activityBarLow
-                        : styles.activityBarHigh
-                      : overBudget
-                        ? styles.calorieBarOver
-                        : styles.calorieBar
-                  }
-                >
-                  <title>
-                    {formatDate(
-                      item.date,
-                      displayLocale,
-                    )}
-                    {": "}
-                    {Math.round(value)}
-                    {" "}
-                    {metricUnit(metric)}
-                    {metric === "activity"
-                      ? value < 500
-                        ? ` · ${locale === "it" ? "fascia" : locale === "en" ? "range" : locale === "nl" ? "bereik" : "plage"} < 500`
-                        : ` · ${locale === "it" ? "fascia" : locale === "en" ? "range" : locale === "nl" ? "bereik" : "plage"} ≥ 500`
-                      : ""}
-                  </title>
-                </rect>
-              );
-            },
-          )}
-
-          {budgetPoints ? (
-            <polyline
-              points={budgetPoints}
-              fill="none"
-              className={
-                styles.budgetLine
-              }
-            />
-          ) : null}
-
-          {labelIndexes.map(
-            (index) => (
-              <text
-                key={`date-${index}`}
-                x={xFor(index)}
-                y={height - 18}
-                textAnchor={
-                  index === 0
-                    ? "start"
-                    : index ===
-                        relevantItems.length -
-                          1
-                      ? "end"
-                      : "middle"
-                }
-                className={
-                  styles.dateLabel
-                }
-              >
-                {formatDate(
-                  relevantItems[index]
-                    .date,
-                  displayLocale,
-                )}
-              </text>
-            ),
-          )}
-        </svg>
-      </div>
-    </div>
-  );
+  </div>;
 }
 
 export default function ProgressPage() {
@@ -1180,7 +365,7 @@ export default function ProgressPage() {
     nutritionRange,
     setNutritionRange,
   ] =
-    useState<NutritionRangeKey>("30");
+    useState<NutritionRangeKey>("all");
 
   const [
     nutritionMetric,
@@ -1197,7 +382,7 @@ export default function ProgressPage() {
 
 
   const [range, setRange] =
-    useState<RangeKey>("90");
+    useState<RangeKey>("all");
 
   const [loading, setLoading] =
     useState(true);
@@ -1213,43 +398,6 @@ export default function ProgressPage() {
 
   const [weight, setWeight] =
     useState("");
-
-  async function loadNutrition(
-    selectedRange: NutritionRangeKey,
-  ) {
-    if (!accessToken) {
-      return;
-    }
-
-    setNutritionLoading(true);
-
-    try {
-      const {
-        startDate,
-        endDate,
-      } = nutritionDateRange(
-        selectedRange,
-      );
-
-      const response =
-        await getNutritionProgress(
-          startDate,
-          endDate,
-          accessToken,
-        );
-
-      setNutrition(response);
-      setError(null);
-    } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : copy.loadCaloriesError,
-      );
-    } finally {
-      setNutritionLoading(false);
-    }
-  }
 
   async function loadWeight() {
     if (!accessToken) {
@@ -1285,10 +433,21 @@ export default function ProgressPage() {
   }, [accessToken]);
 
   useEffect(() => {
-    void loadNutrition(
-      nutritionRange,
-    );
-  }, [accessToken, nutritionRange]);
+    if (!accessToken) return;
+    const controller = new AbortController();
+    setNutritionLoading(true);
+    setNutrition(null);
+    const request = nutritionRange === "all"
+      ? getAllNutritionProgress(todayIso(), accessToken, controller.signal)
+      : (() => {
+          const { startDate, endDate } = nutritionDateRange(nutritionRange);
+          return getNutritionProgress(startDate, endDate, accessToken, controller.signal);
+        })();
+    request.then(response => { if (!controller.signal.aborted) { setNutrition(response); setError(null); } })
+      .catch(err => { if (!controller.signal.aborted) setError(err instanceof Error ? err.message : copy.loadCaloriesError); })
+      .finally(() => { if (!controller.signal.aborted) setNutritionLoading(false); });
+    return () => controller.abort();
+  }, [accessToken, nutritionRange, copy.loadCaloriesError]);
 
 
   const visibleItems = useMemo(
@@ -1479,7 +638,6 @@ export default function ProgressPage() {
         nutritionMetric === "activity"
           ? nutrition.items.filter(
               (item) =>
-                item.meal_count > 0 ||
                 item.activity_count > 0,
             )
           : nutrition.items.filter(
@@ -1781,13 +939,13 @@ export default function ProgressPage() {
           </p>
 
           <div className={styles.currentWeight}>
-            {stats
-              ? formatWeight(stats.latest, displayLocale)
+            {items.length
+              ? formatWeight(Number(items.at(-1)!.weight), displayLocale)
               : "—"}
             <span>kg</span>
           </div>
 
-          {stats ? (
+          {stats && stats.count >= 2 ? (
             <p
               className={
                 stats.change < 0
@@ -1802,10 +960,10 @@ export default function ProgressPage() {
             </p>
           ) : (
             <p className={styles.muted}>
-              {copy.noMeasurement}
+              {stats?.count === 1 ? copy.needTwo : copy.noMeasurement}
             </p>
           )}
-          <div className={styles.directionNote}>
+          {stats && stats.count >= 2 && <div className={styles.directionNote}>
             <span aria-hidden="true">↘</span>
             <div>
               <strong>
@@ -1825,12 +983,13 @@ export default function ProgressPage() {
                   : copy.directionNote}
               </small>
             </div>
-          </div>
+          </div>}
         </div>
 
         <HeroWeightChart
           items={visibleItems}
           range={range}
+          onRange={setRange}
         />
 
         <form
@@ -1879,7 +1038,7 @@ export default function ProgressPage() {
       </section>
 
       <section className={styles.topStatsGrid}>
-        <article><span className={styles.statIcon}>↗</span><div><strong>{stats ? `${stats.change > 0 ? "+" : ""}${formatWeight(stats.change, displayLocale)} kg` : "—"}</strong><span>{copy.periodChange}</span></div></article>
+        <article><span className={styles.statIcon}>↗</span><div><strong>{stats && stats.count >= 2 ? `${stats.change > 0 ? "+" : ""}${formatWeight(stats.change, displayLocale)} kg` : "—"}</strong><span>{copy.periodChange}</span></div></article>
         <article><span className={styles.statIcon}>▣</span><div><strong>{stats?.count ?? 0}</strong><span>{copy.measurementsTotal}</span></div></article>
         <article><span className={`${styles.statIcon} ${styles.statIconWarm}`}>◎</span><div><strong>{nutritionStats?.days_with_budget ? `${nutritionStats.days_within_budget}/${nutritionStats.days_with_budget}` : "—"}</strong><span>{copy.daysInBudget}</span></div></article>
         <article><span className={`${styles.statIcon} ${styles.statIconLilac}`}>◇</span><div><strong>{macroStats ? `${roundKcal(macroStats.protein, displayLocale)} g` : "—"}</strong><span>{copy.averageProtein}</span></div></article>
@@ -1901,27 +1060,6 @@ export default function ProgressPage() {
             </p>
           </div>
 
-          <div
-            className={styles.rangeSelector}
-            aria-label={copy.period}
-          >
-            {RANGE_OPTIONS.map((option) => (
-              <button
-                key={option}
-                type="button"
-                className={
-                  range === option
-                    ? styles.rangeActive
-                    : ""
-                }
-                onClick={() => {
-                  setRange(option);
-                }}
-              >
-                {option === "180" ? copy.months6 : option === "all" ? copy.all : `${option}${locale === "it" ? "g" : locale === "fr" ? "j" : "d"}`}
-              </button>
-            ))}
-          </div>
         </div>
         <div className={styles.overviewGrid}>
           <div className={styles.overviewChart}>
@@ -2003,6 +1141,7 @@ export default function ProgressPage() {
             <span>{copy.period}</span>
 
             <select
+              aria-label={HISTORY_COPY[locale].nutritionPeriod}
               value={nutritionRange}
               onChange={(event) => {
                 setNutritionRange(
@@ -2017,7 +1156,7 @@ export default function ProgressPage() {
                     key={option.key}
                     value={option.key}
                   >
-                    {option.key} {copy.days}
+                    {option.key === "all" ? HISTORY_COPY[locale].allHistory : `${option.key} ${copy.days}`}
                   </option>
                 ),
               )}
@@ -2264,7 +1403,7 @@ export default function ProgressPage() {
         <div className={styles.consistencyDays}>
           {(nutrition?.items ?? []).slice(-7).map((item) => {
             const difference = item.difference_kcal;
-            const state = difference === null ? "empty" : difference > 100 ? "surplus" : difference < -100 ? "deficit" : "maintenance";
+            const state = item.meal_count === 0 || difference === null ? "empty" : difference > 100 ? "surplus" : difference < -100 ? "deficit" : "maintenance";
             return (
               <article key={`consistency-${item.date}`}>
                 <span className={`${styles.dayRing} ${styles[`dayRing_${state}`]}`}>{state === "deficit" ? "↓" : state === "surplus" ? "↑" : state === "maintenance" ? "=" : "·"}</span>

@@ -52,7 +52,7 @@ class ProgressNutritionService:
         metadata: Mapping[str, Any],
         current_weight: float | None,
     ) -> dict:
-        meals = self.meals_repo.list_date_range(
+        meals = self.meals_repo.progress_rows(
             user_id=user_id,
             start_date=start_date,
             end_date=end_date,
@@ -61,10 +61,11 @@ class ProgressNutritionService:
             ),
         )
 
-        activities = self.activities_repo.list_date_range(
+        activities = self.activities_repo.progress_rows(
             user_id=user_id,
             start_date=start_date,
             end_date=end_date,
+            columns="id,date,burned_calories",
         )
 
         meals_by_date: dict[str, list[dict]] = defaultdict(list)

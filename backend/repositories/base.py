@@ -47,3 +47,34 @@ class BaseRepository:
 
     def _data(self, response):
         return getattr(response, "data", None) or []
+
+    def first_recorded_date(self, user_id: str) -> str | None:
+        """A narrow indexed read; never load the records just to find a date."""
+        try:
+            rows = self._data(
+                self.table.select("date").eq("user_id", user_id)
+                .order("date", desc=False).limit(1).execute()
+            )
+            return str(rows[0]["date"]) if rows else None
+        except Exception as exc:
+            raise RepositoryError(f"Unable to find first {self.table_name} date: {exc}") from exc
+
+    def progress_rows(self, user_id: str, start_date: Any, end_date: Any, columns: str) -> list[dict]:
+        """Read only the fields needed by progress, beyond the REST row limit."""
+        page_size = 500
+        offset = 0
+        result: list[dict] = []
+        try:
+            while True:
+                rows = self._data(
+                    self.table.select(columns)
+                    .eq("user_id", user_id).gte("date", str(start_date)).lte("date", str(end_date))
+                    .order("date", desc=False).order("id", desc=False)
+                    .range(offset, offset + page_size - 1).execute()
+                )
+                result.extend(rows)
+                if len(rows) < page_size:
+                    return result
+                offset += page_size
+        except Exception as exc:
+            raise RepositoryError(f"Unable to load progress rows from {self.table_name}: {exc}") from exc

@@ -6,7 +6,7 @@ from backend.services.progress_nutrition import (
 
 
 class MealsRepo:
-    def list_date_range(
+    def progress_rows(
         self,
         user_id,
         start_date,
@@ -50,12 +50,14 @@ class MealsRepo:
 
 
 class ActivitiesRepo:
-    def list_date_range(
+    def progress_rows(
         self,
         user_id,
         start_date,
         end_date,
+        columns=None,
     ):
+        assert columns == "id,date,burned_calories"
         return [
             {
                 "date": "2026-08-24",
@@ -128,3 +130,14 @@ def test_builds_daily_progress():
     assert result["summary"]["logged_days"] == 2
     assert result["summary"]["average_consumed_kcal"] == 900
     assert result["summary"]["days_within_budget"] == 2
+
+
+def test_history_start_uses_first_real_meal_or_activity():
+    from types import SimpleNamespace
+    from backend.api.routers.progress import get_progress_history_start
+    user = SimpleNamespace(id="user-1")
+    meals = SimpleNamespace(first_recorded_date=lambda user_id: "2026-08-10")
+    activities = SimpleNamespace(first_recorded_date=lambda user_id: "2026-04-25")
+    assert get_progress_history_start(user, meals, activities) == {"start_date": "2026-04-25"}
+    empty = SimpleNamespace(first_recorded_date=lambda user_id: None)
+    assert get_progress_history_start(user, empty, empty) == {"start_date": None}

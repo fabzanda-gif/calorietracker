@@ -21,6 +21,23 @@ from backend.services.progress_nutrition import ProgressNutritionService
 router = APIRouter(prefix="/progress", tags=["progress"])
 
 
+@router.get("/history-start")
+def get_progress_history_start(
+    current_user: CurrentUser = Depends(get_current_user),
+    meals_repo: MealsRepository = Depends(get_meals_repository),
+    activities_repo: ActivitiesRepository = Depends(get_activities_repository),
+):
+    try:
+        dates = [
+            value
+            for value in (meals_repo.first_recorded_date(current_user.id), activities_repo.first_recorded_date(current_user.id))
+            if value is not None
+        ]
+        return {"start_date": min(dates) if dates else None}
+    except RepositoryError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
 @router.get("/nutrition")
 def get_nutrition_progress(
     start_date: date = Query(...),
