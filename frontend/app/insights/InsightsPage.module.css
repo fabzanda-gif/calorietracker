@@ -309,3 +309,26 @@
     grid-template-columns: 1fr;
   }
 }
+
+.returnCard {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(160px, .34fr);
+  align-items: center;
+  gap: 24px;
+  padding: 26px;
+  margin-bottom: 18px;
+  border: 1px solid #d5e0dc;
+  border-radius: 26px;
+  background: #f0f6f2;
+}
+.returnCard h2 { margin: 0 0 10px; font-size: 24px; }
+.returnCard p { margin: 6px 0; color: #536a62; line-height: 1.5; }
+.coverage { display: grid; gap: 12px; }
+.coverage strong { font-size: 32px; }
+.coverage strong span { font-size: 18px; color: #536a62; font-weight: 500; }
+.coverageFill { height: 100%; background: #3a806a; border-radius: 999px; }
+.coverage a { color: #123354; font-weight: 800; text-decoration: underline; text-underline-offset: 3px; }
+.activitySummary { display: grid; gap: 12px; }
+@media (max-width: 760px) {
+  .returnCard { grid-template-columns: 1fr; padding: 20px; gap: 18px; }
+}
