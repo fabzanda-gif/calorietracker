@@ -13,7 +13,7 @@ import styles from "./InsightsPage.module.css";
 type RangeKey = "7" | "30";
 
 function isoDate(value: Date): string {
-  return value.toISOString().slice(0, 10);
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
 }
 
 function rangeBounds(days: number) {
@@ -74,48 +74,40 @@ export default function InsightsPage() {
 
   const stats = useMemo(() => {
     const items = nutrition?.items ?? [];
-    const loggedDays = nutrition?.summary.logged_days ?? 0;
-    const avgCalories = nutrition?.summary.average_consumed_kcal ?? 0;
-    const avgBudget = nutrition?.summary.average_budget_kcal ?? null;
-    const daysWithin = nutrition?.summary.days_within_budget ?? 0;
-    const daysWithBudget = nutrition?.summary.days_with_budget ?? 0;
-    const adherence = daysWithBudget > 0 ? Math.round((daysWithin / daysWithBudget) * 100) : null;
-
-    const proteinTotal = items.reduce((sum, item) => sum + Number(item.protein_g || 0), 0);
-    const avgProtein = loggedDays > 0 ? proteinTotal / loggedDays : 0;
-    const activityTotal = items.reduce((sum, item) => sum + Number(item.activity_kcal || 0), 0);
-    const activeDays = items.filter((item) => Number(item.activity_kcal || 0) > 0).length;
-    const avgActivity = activeDays > 0 ? activityTotal / activeDays : 0;
-    const totalBalance = items.reduce(
-      (sum, item) => sum + (item.difference_kcal == null ? 0 : Number(item.difference_kcal)),
-      0,
-    );
-
-    const firstWeight = weights[0]?.weight ?? null;
-    const latestWeight = weights.at(-1)?.weight ?? null;
-    const weightChange = firstWeight != null && latestWeight != null
-      ? Number(latestWeight) - Number(firstWeight)
+    const today = nutrition?.end_date ?? isoDate(new Date());
+    const logged = items.filter((item) => item.meal_count > 0);
+    // Today is still in progress; missing entries are not zero intake.
+    const pastLogged = logged.filter((item) => item.date < today);
+    const pastDays = Math.max(0, Number(range) - 1);
+    const minimumDays = Math.max(3, Math.ceil(pastDays / 2));
+    const hasNutritionTrend = pastLogged.length >= minimumDays;
+    const comparable = pastLogged.filter((item) => item.budget_kcal != null);
+    const avgCalories = pastLogged.length ? pastLogged.reduce((sum, item) => sum + item.consumed_kcal, 0) / pastLogged.length : 0;
+    const avgProtein = pastLogged.length ? pastLogged.reduce((sum, item) => sum + item.protein_g, 0) / pastLogged.length : 0;
+    const avgBudget = comparable.length >= minimumDays ? comparable.reduce((sum, item) => sum + Number(item.budget_kcal), 0) / comparable.length : null;
+    const adherence = comparable.length >= minimumDays
+      ? Math.round(comparable.filter((item) => item.consumed_kcal <= Number(item.budget_kcal)).length / comparable.length * 100)
       : null;
+    const totalBalance = comparable.reduce((sum, item) => sum + item.consumed_kcal - Number(item.budget_kcal), 0);
 
-    const maxActivity = Math.max(1, ...items.map((item) => Number(item.activity_kcal || 0)));
+    const weightByDate = new Map([...weights].sort((a, b) => a.date.localeCompare(b.date)).map((item) => [item.date, item]));
+    const measurements = [...weightByDate.values()];
+    const firstWeight = measurements[0]?.weight ?? null;
+    const latestWeight = measurements.at(-1)?.weight ?? null;
+    const weightChange = measurements.length >= 2 && firstWeight != null && latestWeight != null
+      ? Number(latestWeight) - Number(firstWeight) : null;
 
+    const activeItems = items.filter((item) => item.activity_count > 0 || item.activity_kcal > 0);
+    const activityTotal = activeItems.reduce((sum, item) => sum + Number(item.activity_kcal || 0), 0);
+    const activityCount = activeItems.reduce((sum, item) => sum + Number(item.activity_count || 0), 0);
+    const maxActivity = Math.max(1, ...activeItems.map((item) => Number(item.activity_kcal || 0)));
     return {
-      items,
-      loggedDays,
-      avgCalories,
-      avgBudget,
-      adherence,
-      avgProtein,
-      activityTotal,
-      activeDays,
-      avgActivity,
-      totalBalance,
-      firstWeight,
-      latestWeight,
-      weightChange,
-      maxActivity,
+      loggedDays: logged.length, pastLoggedDays: pastLogged.length, pastDays, minimumDays,
+      hasNutritionTrend, avgCalories, avgProtein, avgBudget, adherence, totalBalance,
+      firstWeight, latestWeight, weightChange, measurementCount: measurements.length,
+      activeItems, activityTotal, activityCount, maxActivity,
     };
-  }, [nutrition, weights]);
+  }, [nutrition, weights, range]);
 
   return (
     <>
@@ -126,13 +118,14 @@ export default function InsightsPage() {
             <span className={styles.eyebrow}>INSIGHTS</span>
             <h1>Come sta andando</h1>
             <p>
-              Trend essenziali di peso, alimentazione e attività. Nessun calcolo storico viene eseguito dalla Home.
+              Peso, alimentazione e movimento nel periodo selezionato.
             </p>
           </div>
 
           <div className={styles.rangeSwitch} aria-label="Periodo insight">
             <button
               type="button"
+              aria-pressed={range === "7"}
               className={range === "7" ? styles.activeRange : undefined}
               onClick={() => setRange("7")}
             >
@@ -140,6 +133,7 @@ export default function InsightsPage() {
             </button>
             <button
               type="button"
+              aria-pressed={range === "30"}
               className={range === "30" ? styles.activeRange : undefined}
               onClick={() => setRange("30")}
             >
@@ -153,65 +147,72 @@ export default function InsightsPage() {
 
         {!loading && !error ? (
           <>
-            <section className={styles.summaryGrid}>
-              <article className={styles.metricCard}>
-                <span className={styles.metricLabel}>Peso</span>
-                <strong className={styles.metricValue}>
-                  {stats.latestWeight == null ? "—" : `${fmt(Number(stats.latestWeight), 1)} kg`}
-                </strong>
-                <span className={styles.metricHint}>
-                  {stats.weightChange == null
-                    ? "Servono almeno 2 misurazioni"
-                    : `${stats.weightChange > 0 ? "+" : ""}${fmt(stats.weightChange, 1)} kg nel periodo`}
-                </span>
-              </article>
-
-              <article className={styles.metricCard}>
-                <span className={styles.metricLabel}>Calorie medie</span>
-                <strong className={styles.metricValue}>{fmt(stats.avgCalories)} kcal</strong>
-                <span className={styles.metricHint}>
-                  {stats.avgBudget == null ? "Budget non disponibile" : `Budget medio ${fmt(stats.avgBudget)} kcal`}
-                </span>
-              </article>
-
-              <article className={styles.metricCard}>
-                <span className={styles.metricLabel}>Proteine</span>
-                <strong className={styles.metricValue}>{fmt(stats.avgProtein)} g</strong>
-                <span className={styles.metricHint}>Media nei giorni registrati</span>
-              </article>
-
-              <article className={styles.metricCard}>
-                <span className={styles.metricLabel}>Entro budget</span>
-                <strong className={styles.metricValue}>
-                  {stats.adherence == null ? "—" : `${stats.adherence}%`}
-                </strong>
-                <span className={styles.metricHint}>{stats.loggedDays} giorni registrati</span>
-              </article>
-            </section>
+            {!stats.hasNutritionTrend && (
+              <section className={styles.returnCard} aria-label="Copertura del diario">
+                <div>
+                  <h2>{stats.loggedDays > 0 ? "Ripartiamo da qui" : "Il tuo diario è ancora vuoto"}</h2>
+                  <p>Hai registrato pasti in {stats.loggedDays} {stats.loggedDays === 1 ? "giorno" : "giorni"} su {range}. Per mostrare medie utili servono almeno {stats.minimumDays} giorni precedenti con pasti registrati.</p>
+                  <p>Oggi non entra nelle medie. I dati del movimento restano disponibili.</p>
+                </div>
+                <div className={styles.coverage}>
+                  <strong>{stats.loggedDays}<span> / {range}</span></strong>
+                  <div className={styles.barTrack} role="progressbar" aria-label="Giorni con pasti registrati" aria-valuenow={stats.loggedDays} aria-valuemax={Number(range)} aria-valuemin={0}>
+                    <div className={styles.coverageFill} style={{ width: `${stats.loggedDays / Number(range) * 100}%` }} />
+                  </div>
+                  <Link href="/food">Apri diario alimentare</Link>
+                </div>
+              </section>
+            )}
+            {stats.hasNutritionTrend && (
+              <section className={styles.summaryGrid}>
+                <article className={styles.metricCard}>
+                  <span className={styles.metricLabel}>Giorni con pasti</span>
+                  <strong className={styles.metricValue}>{stats.loggedDays} / {range}</strong>
+                  <span className={styles.metricHint}>Medie su {stats.pastLoggedDays} giorni precedenti; oggi escluso</span>
+                </article>
+                <article className={styles.metricCard}>
+                  <span className={styles.metricLabel}>Calorie registrate</span>
+                  <strong className={styles.metricValue}>{fmt(stats.avgCalories)} kcal</strong>
+                  <span className={styles.metricHint}>Media dei giorni con pasti registrati</span>
+                </article>
+                <article className={styles.metricCard}>
+                  <span className={styles.metricLabel}>Proteine registrate</span>
+                  <strong className={styles.metricValue}>{fmt(stats.avgProtein)} g</strong>
+                  <span className={styles.metricHint}>Media dei giorni con pasti registrati</span>
+                </article>
+                <article className={styles.metricCard}>
+                  <span className={styles.metricLabel}>Budget medio</span>
+                  <strong className={styles.metricValue}>{stats.avgBudget == null ? "—" : `${fmt(stats.avgBudget)} kcal`}</strong>
+                  <span className={styles.metricHint}>Solo giorni confrontabili. Il diario può essere incompleto.</span>
+                </article>
+              </section>
+            )}
 
             <section className={styles.contentGrid}>
               <article className={styles.panel}>
                 <div className={styles.panelHeader}>
                   <h2>Peso e direzione</h2>
-                  <span>{range} giorni</span>
+                  <span>{stats.measurementCount} {stats.measurementCount === 1 ? "misurazione" : "misurazioni"}</span>
                 </div>
-
-                {weights.length === 0 ? (
+                {stats.latestWeight == null ? (
                   <div className={styles.empty}>Nessuna misurazione nel periodo.</div>
+                ) : stats.weightChange == null ? (
+                  <div className={styles.trendStat}>
+                    <strong>{fmt(Number(stats.latestWeight), 1)} kg</strong>
+                    <span>Ultima misurazione. Servono almeno 2 giorni con una pesata per calcolare la variazione.</span>
+                  </div>
                 ) : (
                   <div className={styles.weightTrend}>
                     <div className={styles.trendStat}>
-                      <strong>{stats.firstWeight == null ? "—" : `${fmt(Number(stats.firstWeight), 1)} kg`}</strong>
-                      <span>inizio periodo</span>
+                      <strong>{fmt(Number(stats.firstWeight), 1)} kg</strong>
+                      <span>prima misura</span>
                     </div>
                     <div className={styles.trendStat}>
-                      <strong>{stats.latestWeight == null ? "—" : `${fmt(Number(stats.latestWeight), 1)} kg`}</strong>
+                      <strong>{fmt(Number(stats.latestWeight), 1)} kg</strong>
                       <span>ultima misura</span>
                     </div>
                     <div className={styles.trendStat}>
-                      <strong>
-                        {stats.weightChange == null ? "—" : `${stats.weightChange > 0 ? "+" : ""}${fmt(stats.weightChange, 1)} kg`}
-                      </strong>
+                      <strong>{stats.weightChange > 0 ? "+" : ""}{fmt(stats.weightChange, 1)} kg</strong>
                       <span>variazione</span>
                     </div>
                   </div>
@@ -221,77 +222,59 @@ export default function InsightsPage() {
               <article className={styles.panel}>
                 <div className={styles.panelHeader}>
                   <h2>Attività</h2>
-                  <span>{stats.activeDays} giorni attivi</span>
+                  <span>{stats.activeItems.length} giorni con attività</span>
                 </div>
-                <div className={styles.trendStat}>
-                  <strong>{fmt(stats.activityTotal)} kcal</strong>
-                  <span>attività registrata nel periodo</span>
-                </div>
-                <div className={styles.trendStat} style={{ marginTop: 12 }}>
-                  <strong>{fmt(stats.avgActivity)} kcal</strong>
-                  <span>media per giorno attivo</span>
-                </div>
+                {stats.activeItems.length === 0 ? (
+                  <div className={styles.empty}>Nessuna attività registrata nel periodo.</div>
+                ) : (
+                  <div className={styles.activitySummary}>
+                    <div className={styles.trendStat}>
+                      <strong>{stats.activityCount}</strong>
+                      <span>sessioni registrate nel periodo</span>
+                    </div>
+                    <div className={styles.trendStat}>
+                      <strong>{stats.activityTotal > 0 ? `${fmt(stats.activityTotal)} kcal` : "—"}</strong>
+                      <span>dispendio energetico registrato (stima)</span>
+                    </div>
+                  </div>
+                )}
               </article>
 
               <article className={styles.panel}>
                 <div className={styles.panelHeader}>
                   <h2>Attività giorno per giorno</h2>
-                  <span>solo dati registrati</span>
+                  <span>solo giorni con attività registrate</span>
                 </div>
-                <div className={styles.activityBars}>
-                  {stats.items.slice(-10).map((item) => (
-                    <div className={styles.barRow} key={item.date}>
-                      <span>{item.date.slice(5)}</span>
-                      <div className={styles.barTrack}>
-                        <div
-                          className={styles.barFill}
-                          style={{ width: `${Math.max(2, (Number(item.activity_kcal || 0) / stats.maxActivity) * 100)}%` }}
-                        />
+                {stats.activeItems.length === 0 ? (
+                  <div className={styles.empty}>Nessun dato da mostrare.</div>
+                ) : (
+                  <div className={styles.activityBars}>
+                    {stats.activeItems.map((item) => (
+                      <div className={styles.barRow} key={item.date}>
+                        <span>{item.date.slice(8)}/{item.date.slice(5, 7)}</span>
+                        <div className={styles.barTrack}>
+                          <div className={styles.barFill} style={{ width: `${(Number(item.activity_kcal || 0) / stats.maxActivity) * 100}%` }} />
+                        </div>
+                        <strong>{item.activity_kcal > 0 ? `${fmt(item.activity_kcal)} kcal` : "—"}</strong>
                       </div>
-                      <strong>{fmt(Number(item.activity_kcal || 0))}</strong>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                )}
               </article>
-
-              <article className={styles.panel}>
-                <div className={styles.panelHeader}>
-                  <h2>Lettura rapida</h2>
-                  <span>deterministica</span>
-                </div>
-                <div className={styles.insightList}>
-                  <div className={styles.insightItem}>
-                    <strong>Bilancio calorico</strong>
-                    <span>
-                      {stats.totalBalance === 0
-                        ? "Non ci sono abbastanza confronti tra budget e calorie per il periodo."
-                        : `Somma degli scostamenti registrati: ${stats.totalBalance > 0 ? "+" : ""}${fmt(stats.totalBalance)} kcal.`}
-                    </span>
-                  </div>
-                  <div className={styles.insightItem}>
-                    <strong>Consistenza</strong>
-                    <span>
-                      {stats.adherence == null
-                        ? "Serve più storico con budget disponibile."
-                        : `Sei rimasto entro il budget nel ${stats.adherence}% dei giorni confrontabili.`}
-                    </span>
-                  </div>
-                  <div className={styles.insightItem}>
-                    <strong>Movimento</strong>
-                    <span>
-                      {stats.activeDays === 0
-                        ? "Nessuna attività registrata nel periodo."
-                        : `${stats.activeDays} giorni con attività e ${fmt(stats.activityTotal)} kcal registrate complessivamente.`}
-                    </span>
-                  </div>
-                </div>
-              </article>
+              {stats.hasNutritionTrend && stats.adherence != null && (
+                <article className={styles.panel}>
+                  <div className={styles.panelHeader}><h2>Confronto con il budget</h2></div>
+                  <p>{stats.adherence}% dei giorni confrontabili con calorie registrate entro il budget.</p>
+                  <p>Scostamento registrato: {stats.totalBalance > 0 ? "+" : ""}{fmt(stats.totalBalance)} kcal.</p>
+                  <p>Il confronto riguarda solo i pasti inseriti, non necessariamente tutto ciò che hai mangiato.</p>
+                </article>
+              )}
             </section>
 
             <section className={styles.ctaCard}>
               <div>
                 <h3>Vuoi il dettaglio completo?</h3>
-                <p>Grafici avanzati, macro, distribuzione pasti e storico completo restano disponibili nella vista analitica.</p>
+                <p>Consulta lo storico completo e la distribuzione dei pasti.</p>
               </div>
               <Link href="/progress">Apri analisi completa</Link>
             </section>

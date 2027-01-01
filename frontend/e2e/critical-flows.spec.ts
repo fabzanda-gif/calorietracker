@@ -44,6 +44,19 @@ async function mockServices(page: Page, options: { failActivityOnce?: boolean; p
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/rest/v1/strength_load_profiles**", (route) => route.fulfill({ json: [] }));
+  await page.route("**/rest/v1/meals?**", async (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    expect(params.get("user_id")).toBe(`eq.${user.id}`);
+    expect(params.get("select")).toBe("date");
+    const today = params.getAll("date").find((value) => value.startsWith("lte."))!.slice(4);
+    const previous = (days: number) => {
+      const date = new Date(`${today}T00:00:00Z`);
+      date.setUTCDate(date.getUTCDate() - days);
+      return date.toISOString().slice(0, 10);
+    };
+    const dates = [...(withMeal || aiMealLogged ? [today, today] : []), previous(1), previous(3)];
+    await route.fulfill({ json: dates.map((date) => ({ date })) });
+  });
   await page.route("**/auth/v1/**", async (route) => {
     if (route.request().url().includes("/logout")) {
       await route.fulfill({ status: 204 });
@@ -176,6 +189,17 @@ test("session renewal keeps the Home mounted and avoids repeated onboarding call
   expect(calls.filter((path) => path === "/onboarding/status")).toHaveLength(1);
   expect(calls.filter((path) => path === "/profile")).toHaveLength(1);
   expect(calls.filter((path) => path === "/auth-events/login")).toHaveLength(1);
+  expect(errors).toEqual([]);
+});
+
+test("Home meal streak counts dates once and survives deleting today's last meal", async ({ page }) => {
+  const errors = await mockServices(page);
+  await signIn(page);
+  const streak = page.getByRole("status", { name: "Streak pasti" });
+  await expect(streak).toContainText("2 giorni di fila");
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Elimina", exact: true }).click();
+  await expect(streak).toContainText("1 giorno di fila");
   expect(errors).toEqual([]);
 });
 
@@ -792,4 +816,45 @@ test("sport tabs and combined priorities appear only with both active programs",
   await expect(page.getByRole("button", { name: "Bilanciato", exact: true })).toBeVisible();
   await page.getByRole("tab", { name: "Corsa", exact: true }).click();
   await expect(page.getByLabel("Distanza attuale")).not.toBeVisible();
+});
+
+test("Insights separates sparse meal logs, single weigh-in and recorded activities", async ({ page }) => {
+  const errors = await mockServices(page);
+  await signIn(page);
+  const localDate = await page.evaluate(() => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  });
+  const previous = (days: number) => {
+    const d = new Date(localDate + "T00:00:00Z");
+    d.setUTCDate(d.getUTCDate() - days);
+    return d.toISOString().slice(0, 10);
+  };
+  await page.route("**/progress/nutrition?**", route => {
+    const url = new URL(route.request().url());
+    const item = (date: string, meals: number, calories: number, activities: number, activityCalories: number) => ({
+      date, meal_count: meals, consumed_kcal: calories, protein_g: 13,
+      budget_kcal: 2000, difference_kcal: calories - 2000, activity_count: activities, activity_kcal: activityCalories,
+    });
+    return route.fulfill({ json: {
+      start_date: url.searchParams.get("start_date"), end_date: url.searchParams.get("end_date"), count: 3,
+      summary: { logged_days: 1, average_consumed_kcal: 443, days_within_budget: 1, days_with_budget: 1 },
+      items: [item(previous(2), 0, 0, 1, 0), item(previous(1), 0, 0, 2, 1058), item(localDate, 2, 443, 0, 0)],
+    } });
+  });
+  await page.route("**/weight?**", route => route.fulfill({ json: {
+    count: 1, items: [{ id: 1, date: localDate, weight: 83 }],
+  } }));
+  await page.goto("/insights");
+  await page.getByRole("button", { name: "7 giorni", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Ripartiamo da qui" })).toBeVisible();
+  await expect(page.getByText("Hai registrato pasti in 1 giorno su 7.", { exact: false })).toBeVisible();
+  await expect(page.getByText("83,0 kg", { exact: true })).toBeVisible();
+  await expect(page.getByText("0,0 kg", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("443 kcal", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("100%", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("2 giorni con attività", { exact: true })).toBeVisible();
+  await expect(page.getByText("sessioni registrate nel periodo", { exact: true })).toBeVisible();
+  await expect(page.getByText(/^1[.\u00a0\u202f]?058 kcal$/).first()).toBeVisible();
+  expect(errors).toEqual([]);
 });

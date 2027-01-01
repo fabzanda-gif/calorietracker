@@ -12,10 +12,18 @@ import {
   type HomeSummaryResponse,
 } from "@/lib/api/day";
 import { deleteMeal } from "@/lib/api/meals";
+import { getFoodLogStreak } from "@/lib/foodLogStreak";
 
 import styles from "./HomeLite.module.css";
 
 const MEAL_ORDER = ["Colazione", "Pranzo", "Snack", "Cena"] as const;
+
+const STREAK_COPY = {
+  it: { label: "Streak pasti", one: "giorno di fila", many: "giorni di fila" },
+  en: { label: "Meal streak", one: "day in a row", many: "days in a row" },
+  nl: { label: "Maaltijdreeks", one: "dag op rij", many: "dagen op rij" },
+  fr: { label: "Série repas", one: "jour de suite", many: "jours de suite" },
+} as const;
 
 type HomeCopy = {
   now: string;
@@ -323,6 +331,29 @@ export function HomeLite() {
   );
 
   const today = useMemo(() => localIsoDate(), []);
+  const [streakDays, setStreakDays] = useState<number | null>(null);
+  const userId = user?.id;
+  const loggedToday = summary === null ? null : summary.meals.length > 0;
+  const streakCopy = STREAK_COPY[locale];
+
+  useEffect(() => {
+    if (!userId || loggedToday === null) return;
+
+    // This optional read must never block or remount Home. It runs once
+    // after the summary is ready and again if the first/last meal changes.
+    const controller = new AbortController();
+    let active = true;
+    const timer = window.setTimeout(() => controller.abort(), 8000);
+    void getFoodLogStreak(userId, today, controller.signal)
+      .then((days) => { if (active) setStreakDays(days); })
+      .catch(() => { if (active) setStreakDays(null); })
+      .finally(() => window.clearTimeout(timer));
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [userId, today, loggedToday]);
 
   useEffect(() => {
     if (!accessToken) return;
@@ -529,6 +560,15 @@ export function HomeLite() {
               })}
             </p>
           </div>
+          {streakDays !== null ? (
+            <div className={styles.streakCard} role="status" aria-label={streakCopy.label}>
+              <span className={styles.streakIcon} aria-hidden="true">🔥</span>
+              <div>
+                <span className={styles.streakLabel}>{streakCopy.label}</span>
+                <strong>{streakDays.toLocaleString(copy.localeTag)} {streakDays === 1 ? streakCopy.one : streakCopy.many}</strong>
+              </div>
+            </div>
+          ) : null}
         </header>
 
         {loading ? (
