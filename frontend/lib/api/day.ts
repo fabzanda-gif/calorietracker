@@ -36,6 +36,8 @@ export type HomeSummaryResponse = {
     state: "active" | "returning";
     days_since_last_meal: number | null;
   };
+  /** Optional during a staggered frontend/backend rollout. */
+  food_streak_days?: number | null;
   special_period: {
     id?: string;
     period_type: "vacation" | "illness";

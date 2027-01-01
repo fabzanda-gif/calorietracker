@@ -196,7 +196,16 @@ def get_home_summary(
     """
     try:
         meals = meals_repo.list_for_date_compatible(current_user.id, day_date)
-        latest_meal = None if meals else meals_repo.latest_for_user(current_user.id)
+        # Reuse the lightweight prior-date read for both streak and returning
+        # engagement; a streak lookup failure must not make Home unavailable.
+        food_streak_days = None
+        try:
+            prior_streak, latest_meal = meals_repo.consecutive_meal_days_before(
+                current_user.id, day_date
+            )
+            food_streak_days = prior_streak + int(bool(meals))
+        except RepositoryError:
+            latest_meal = None if meals else meals_repo.latest_for_user(current_user.id)
         engagement = _engagement_state(
             day_date=day_date,
             meals_today=meals,
@@ -325,6 +334,7 @@ def get_home_summary(
             "context": context,
             "special_period": special_period,
             "engagement": engagement,
+            "food_streak_days": food_streak_days,
             "hero": _hero(
                 special_period=special_period,
                 planned_today=planned_today,
