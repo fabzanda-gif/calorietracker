@@ -18,15 +18,24 @@ class WeightRepository(BaseRepository):
 
     def history(self, user_id: str) -> list[dict]:
         try:
-            response = (
-                self.table
-                .select("id,date,weight")
-                .eq("user_id", user_id)
-                .not_.is_("weight", "null")
-                .order("date", desc=False)
-                .execute()
-            )
-            return self._data(response)
+            rows: list[dict] = []
+            after: str | None = None
+            page_size = 500
+            while True:
+                query = (
+                    self.table.select("id,date,weight")
+                    .eq("user_id", user_id)
+                    .not_.is_("weight", "null")
+                    .order("date", desc=False)
+                    .limit(page_size)
+                )
+                if after is not None:
+                    query = query.gt("date", after)
+                page = self._data(query.execute())
+                rows.extend(page)
+                if len(page) < page_size:
+                    return rows
+                after = str(page[-1]["date"])
         except Exception as exc:
             raise RepositoryError(
                 f"Unable to load weight history: {exc}"

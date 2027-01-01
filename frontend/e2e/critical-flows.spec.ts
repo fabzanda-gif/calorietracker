@@ -118,6 +118,7 @@ async function mockServices(page: Page, options: { failActivityOnce?: boolean; p
       }
       json = { days: routine, items: [], week_start: "2026-11-02" };
     }
+    else if (path === "/progress/history-start") json = { start_date: null };
     else if (path === "/progress/nutrition") json = { items: [], summary: {
       logged_days: 0, average_consumed_kcal: 0, days_within_budget: 0, days_with_budget: 0,
     } };
@@ -919,5 +920,53 @@ test("daily movement selection updates the budget and persists across reload", a
   await expect(group.getByRole("button", { name: "Tranquilla", exact: true })).toHaveAttribute("aria-pressed", "true");
   await group.getByRole("button", { name: "Auto", exact: true }).click();
   await expect(group.getByRole("button", { name: "Auto", exact: true })).toHaveAttribute("aria-pressed", "true");
+  expect(errors).toEqual([]);
+});
+
+test("Progress shows whole history and opens exact dates from bars and weigh-ins", async ({ page }) => {
+  const errors = await mockServices(page);
+  await signIn(page);
+  const requests: string[] = [];
+  await page.route("**/progress/history-start", route => route.fulfill({ json: { start_date: "2025-01-01" } }));
+  await page.route("**/progress/nutrition?**", route => {
+    const url = new URL(route.request().url());
+    const start = url.searchParams.get("start_date")!;
+    const end = url.searchParams.get("end_date")!;
+    requests.push(start);
+    const allItems = ["2025-01-01", "2026-08-10", "2026-10-23"].map((date,index) => ({
+      date, meal_count: 2, consumed_kcal: 850 + index*100, budget_kcal: 2000, difference_kcal: -100,
+      protein_g: 40, carbs_g: 80, fat_g: 25, activity_kcal: 0, activity_count: 0,
+      breakfast_kcal: 250, lunch_kcal: 600, dinner_kcal: 0, other_kcal: 0,
+    }));
+    return route.fulfill({ json: { start_date: start, end_date: end, count: allItems.length, items: allItems.filter(item => item.date >= start && item.date <= end), summary: { logged_days: 0, days_within_budget: 0, days_with_budget: 0, average_consumed_kcal: 0 } } });
+  });
+  await page.route("**/weight", route => route.fulfill({ json: { count: 3, items: [
+    {id: 1, date:"2026-04-25",weight:81},
+    {id: 2, date:"2026-05-01",weight:80},
+    {id: 3, date:"2026-11-02",weight:79},
+  ] } }));
+  await page.goto("/progress");
+  await expect(page.getByRole("combobox", { name: "Periodo peso" })).toHaveValue("all");
+  const hero = page.getByRole("group", { name: "Andamento del peso", exact: true }).first();
+  const oldWeight = hero.getByRole("button", { name: /25 apr 2026/ });
+  await expect(oldWeight).toBeVisible();
+  await oldWeight.focus();
+  await oldWeight.press("Enter");
+  await expect(oldWeight).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("combobox", { name: "Periodo nutrizione e attività" })).toHaveValue("all");
+  const chart = page.getByRole("group", { name: "Calorie & budget", exact: true });
+  const bar = chart.getByRole("button", { name: /10 ago 2026/ });
+  await expect(bar).toBeVisible();
+  await bar.click();
+  await expect(page.getByRole("combobox", { name: "Seleziona una data" })).toHaveValue("2026-08-10");
+  await expect(bar).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("combobox", { name: "Seleziona una data" }).selectOption("2025-01-01");
+  await expect(chart.getByRole("button", { name: /1 gen 2025/ })).toHaveAttribute("aria-pressed", "true");
+  expect(requests).toContain("2025-01-01");
+  expect(requests).toContain("2026-01-02");
+  await page.setViewportSize({ width:390, height:844 });
+  await expect(page.getByRole("combobox", { name: "Seleziona una data" })).toBeVisible();
+  await page.getByRole("combobox", { name: "Periodo nutrizione e attività" }).selectOption("180");
+  await expect(page.getByRole("combobox", { name: "Periodo nutrizione e attività" })).toHaveValue("180");
   expect(errors).toEqual([]);
 });
