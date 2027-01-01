@@ -18,7 +18,7 @@ const renewedAccessToken = accessToken.replace(".test-signature", ".renewed-sign
 
 function summary(withMeal: boolean): HomeSummaryResponse {
   return {
-    date: "2026-11-08", context: null,
+    date: "2026-11-08", context: null, activity_plan: null,
     engagement: { state: "active", days_since_last_meal: 0 }, special_period: null,
     hero: { kind: "normal", title: "La tua giornata", message: "Tutto aggiornato", icon: "✓" },
     budget: { daily_budget_kcal: 2000, consumed_kcal: withMeal ? 300 : 0,
@@ -40,6 +40,7 @@ async function mockServices(page: Page, options: { failActivityOnce?: boolean; p
     activity_name: "Corsa del parco", activity_type: "Corsa", burned_calories: 300,
     duration_seconds: 1800, distance_meters: 5000, route_points: [], series_points: [] };
   let withMeal = true;
+  let dayPlan: HomeSummaryResponse['activity_plan'] = null;
   const routine: Record<string, string> = { monday: "home" };
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
@@ -75,9 +76,23 @@ async function mockServices(page: Page, options: { failActivityOnce?: boolean; p
     else if (path === "/onboarding/status") json = { completed: true, preferred_days: [], priority_muscles: [] };
     else if (path.startsWith("/home-summary/")) {
       const home = summary(withMeal);
+      home.activity_plan = dayPlan;
+      if (dayPlan && home.budget) {
+        const movement = dayPlan === 'moderate' ? 150 : dayPlan === 'active' ? 300 : 0;
+        home.activity_breakdown = { actual_kcal: 0, historical_kcal: 0, daily_movement_kcal: movement, planned_kcal: 0 };
+        home.budget.maintenance_kcal = 1600 + movement;
+        home.budget.daily_budget_kcal = home.budget.maintenance_kcal - 200;
+        home.budget.available_kcal = home.budget.daily_budget_kcal - home.budget.consumed_kcal;
+      }
       if (options.loggedMealType) home.meals = home.meals.map((meal) => ({ ...meal, meal_type: options.loggedMealType! }));
       if (aiMealLogged) home.meals.push({ id: "ai-meal", meal_type: "Pranzo", name: "Pasta al pomodoro", calories: 500 });
       json = home;
+    }
+    else if (path.startsWith("/daily-logs/") && route.request().method() === "PATCH") {
+      const body = route.request().postDataJSON();
+      expect(Object.keys(body)).toEqual(["activity_plan"]);
+      dayPlan = body.activity_plan;
+      json = { updated: true, item: { activity_plan: dayPlan } };
     }
     else if (path === "/meals/conversational/day-preview") {
       if (options.previewError) { await route.fulfill({ status: 503, json: { detail: "AI unavailable" } }); return; }
@@ -885,5 +900,24 @@ test("Home budget disclosure reconciles the server budget without a new request"
   await toggle.click();
   await expect(result).toBeHidden();
   expect(budgetRequests).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
+test("daily movement selection updates the budget and persists across reload", async ({ page }) => {
+  const errors = await mockServices(page);
+  await signIn(page);
+  const group = page.getByRole("group", { name: "Movimento previsto oggi" });
+  await expect(group.getByRole("button", { name: "Auto", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await group.getByRole("button", { name: "Moderata", exact: true }).click();
+  await expect(group.getByRole("button", { name: "Moderata", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByText("Come si calcola il budget", { exact: true }).click();
+  await expect(page.getByText("Movimento quotidiano previsto (stima)", { exact: true })).toBeVisible();
+  await expect(page.getByText("+150 kcal", { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(group.getByRole("button", { name: "Moderata", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await group.getByRole("button", { name: "Tranquilla", exact: true }).click();
+  await expect(group.getByRole("button", { name: "Tranquilla", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await group.getByRole("button", { name: "Auto", exact: true }).click();
+  await expect(group.getByRole("button", { name: "Auto", exact: true })).toHaveAttribute("aria-pressed", "true");
   expect(errors).toEqual([]);
 });

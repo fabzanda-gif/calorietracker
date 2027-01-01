@@ -29,7 +29,12 @@ export type HomeSummaryActivity = {
   distance_meters?: number | null;
 };
 
+export type DailyActivityPlan = "rest" | "moderate" | "active" | null;
+
 export type HomeSummaryResponse = {
+  activity_plan?: DailyActivityPlan;
+  activity_plan_locked?: boolean;
+  activity_breakdown?: { actual_kcal: number; historical_kcal: number; daily_movement_kcal: number; planned_kcal: number } | null;
   date: string;
   context: string | null;
   engagement: {
